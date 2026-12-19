@@ -1,0 +1,29 @@
+# macOS & Editors
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Node / Web / Functions
+node_modules/
+dist/
+*.tsbuildinfo
+firebase/functions/lib/
+.env
+.env.local
+.env.*.local
+.netlify/
+firebase-debug.log
+firebase-debug.*.log
+
+# Android / Gradle build outputs & secrets
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/app/google-services.json
+*.apk
+*.aab
+*.jks
+*.keystore
+serviceAccountKey.json

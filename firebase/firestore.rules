@@ -1,0 +1,660 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Authentication & Custom Claims (set exclusively via Admin SDK):
+//   - Admin:  request.auth.token.role == 'admin'
+//   - Device: request.auth.token.role == 'device' &&
+//             request.auth.token.deviceId == '<deviceId>'
+//
+// Collection: admins/{adminUid}
+// Document ID: Firebase Auth UID of the admin
+// Fields:
+//   - email: string (required, valid email, <= 254 chars)
+//   - alertEmail: string | null (required, null or '' or valid email <= 254 chars)
+//   - emailAlertsEnabled: bool (required)
+//   - fcmTokens: list (required, max 20 items)
+//   - updatedAt: timestamp (required, == request.time)
+//
+// Collection: pairingCodes/{code}
+// Document ID: 6-digit numeric string (^[0-9]{6}$)
+// Fields:
+//   - code: string (required, == document ID, 6 digits, immutable)
+//   - adminUid: string (required, == request.auth.uid, immutable)
+//   - deviceName: string (required, 1..80 chars)
+//   - deviceId: string (required, 8..128 chars, ^[a-zA-Z0-9_-]+$)
+//   - used: bool (required, false on create)
+//   - expiresAt: timestamp (required, > request.time && <= request.time + 1h)
+//   - createdAt: timestamp (required, == request.time)
+//
+// Collection: devices/{deviceId}
+// Document ID: pre-allocated device UUID (created by registerFilteredUser or pairDevice Cloud Function)
+// Fields:
+//   - deviceId: string (required, == document ID, immutable)
+//   - name: string (required, 1..120 chars)
+//   - ownerUid: string (optional, 0..128 chars, immutable on client update)
+//   - ownerName: string (optional, 1..100 chars)
+//   - ownerPhone: string (optional, 0..32 chars)
+//   - ownerEmail: string (optional, '' or valid email <= 254 chars)
+//   - category: string (optional, 1..50 chars; admin-editable e.g. 'Family', 'Students', 'Team', 'Unassigned')
+//   - adminUid: string (required, 1..128 chars, immutable)
+//   - pairedAt: timestamp (required, immutable)
+//   - status: string (required, 'online' | 'offline' | 'unregistered')
+//   - lastPingAt: timestamp (required; == request.time when updated by device)
+//   - lastServerTimeSyncAt: timestamp (required; == request.time when updated by device)
+//   - consecutiveMissedPings: int (required, 0..1000000)
+//   - offlineAlertSent: bool (required)
+//   - unregisteredAlertSent: bool (required)
+//   - fcmToken: string | null (required, <= 512 chars if string)
+//   - batteryLevel: int (required, 0..100)
+//   - isCharging: bool (required)
+//   - deviceOwnerActive: bool (required)
+//   - appVersion: string (required, <= 40 chars)
+//   - permissions: map (required, exact keys: accessibility, usageAccess, vpn, overlay — all bool)
+//
+// Document: devices/{deviceId}/config/rules
+// Document ID: literal 'rules' (admin read/write, device read-only)
+// Fields:
+//   - allowedDomains: list (required, max 500 items)
+//   - blockedWords: list (required, max 500 items)
+//   - blockAdultSites: bool (required)
+//   - blockPlayStore: bool (required)
+//   - blockApkInstalls: bool (required)
+//   - autoLockNewApps: bool (required)
+//   - alwaysAllowedPackages: list (required, max 200 items)
+//   - updatedAt: timestamp (required, == request.time)
+//   - updatedBy: string (required, == request.auth.uid)
+//
+// Collection: devices/{deviceId}/apps/{packageName}
+// Document ID: Android packageName
+// Fields:
+//   - packageName: string (required, == document ID, 1..200 chars, immutable)
+//   - appName: string (required, 1..120 chars)
+//   - versionName: string (required, 0..64 chars)
+//   - isSystemApp: bool (required, immutable for device)
+//   - isAlwaysAllowedSystem: bool (required, immutable for device)
+//   - installedAt: timestamp (required, immutable)
+//   - lastSeenAt: timestamp (required; == request.time on device create/update)
+//   - usedTodayMinutes: int (required, 0..1440)
+//   - usageDateKey: string (required, YYYY-MM-DD)
+//   - isNewPending: bool (required; device-locked on create, immutable for device)
+//   - blocked: bool (required; device-locked on create, immutable for device)
+//   - timeoutUntil: timestamp | null (optional; null or omitted on device create, immutable for device; admin-controlled temporary lock)
+//   - alwaysAllowed: bool (required; false on device create, immutable for device)
+//   - dailyLimitMinutes: int (required, 0..1440; 0 on device create, immutable for device)
+//   - scheduleEnabled: bool (required; false on device create, immutable for device)
+//   - blockedStartHour: int (required, 0..23, immutable for device)
+//   - blockedStartMinute: int (required, 0..59, immutable for device)
+//   - blockedEndHour: int (required, 0..23, immutable for device)
+//   - blockedEndMinute: int (required, 0..59, immutable for device)
+//   - updatedAt: timestamp (required; == request.time on device create, immutable for device)
+//
+// Collection: devices/{deviceId}/grants/{packageName}
+// Document ID: Android packageName (admin read/write/delete, device read-only)
+// Fields:
+//   - packageName: string (required, == document ID, 1..200 chars, immutable)
+//   - appName: string (required, 1..120 chars)
+//   - grantType: string (required, 'minutes' | 'day_pass')
+//   - minutesGranted: int (required, 0 for day_pass; 5 | 15 | 30 | 60 for minutes)
+//   - grantedAt: timestamp (required)
+//   - expiresAt: timestamp (required, > grantedAt)
+//   - requestId: string (required, 0..128 chars)
+//   - revoked: bool (required)
+//
+// Collection: devices/{deviceId}/requests/{requestId}
+// Document ID: request UUID (device read/create only; admin read/update/delete)
+// Fields:
+//   - requestId: string (required, == document ID, 1..128 chars, immutable)
+//   - packageName: string (required, 1..200 chars, immutable)
+//   - appName: string (required, 1..120 chars, immutable)
+//   - requestType: string (required, 'minutes' | 'day_pass', immutable)
+//   - requestedMinutes: int (required, 0 for day_pass; 5 | 15 | 30 | 60 for minutes, immutable)
+//   - note: string (required, 0..200 chars, immutable)
+//   - status: string (required, 'pending' | 'approved' | 'denied' | 'expired')
+//   - createdAt: timestamp (required, == request.time on create, immutable)
+//   - resolvedAt: timestamp | null (required, null on create)
+//   - resolvedBy: string | null (required, null on create)
+//   - expiresAt: timestamp | null (required, null on create)
+//
+// Collection: devices/{deviceId}/events/{eventId}
+// Document ID: event UUID (device create-only append-only log; admin read/delete)
+// Fields:
+//   - eventId: string (required, == document ID, 1..128 chars)
+//   - type: string (required; device restricted to client-detectable tamper/install types)
+//   - detail: string (required, 1..300 chars)
+//   - packageName: string | null (required, <= 200 chars if string)
+//   - severity: string (required, 'info' | 'warning' | 'critical')
+//   - createdAt: timestamp (required, == request.time)
+//   - alertSent: bool (required, false on device create)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Strict RBAC derived exclusively from Firebase Auth custom claims
+    function isAdmin() {
+      return isAuthenticated() &&
+        'role' in request.auth.token &&
+        request.auth.token.role == 'admin';
+    }
+
+    function isDevice(deviceId) {
+      return isAuthenticated() &&
+        'role' in request.auth.token &&
+        request.auth.token.role == 'device' &&
+        'deviceId' in request.auth.token &&
+        request.auth.token.deviceId is string &&
+        request.auth.token.deviceId == deviceId;
+    }
+
+    function deviceExists(deviceId) {
+      return exists(/databases/$(database)/documents/devices/$(deviceId));
+    }
+
+    function isAdminOwnerOfDevice(deviceId) {
+      return isAdmin() &&
+        deviceExists(deviceId) &&
+        get(/databases/$(database)/documents/devices/$(deviceId)).data.adminUid == request.auth.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() > 0 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isValidPermissionsMap(perms) {
+      return perms is map &&
+        perms.keys().hasOnly(['accessibility', 'usageAccess', 'vpn', 'overlay']) &&
+        perms.keys().hasAll(['accessibility', 'usageAccess', 'vpn', 'overlay']) &&
+        perms.accessibility is bool &&
+        perms.usageAccess is bool &&
+        perms.vpn is bool &&
+        perms.overlay is bool;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidAdminProfile(data) {
+      return hasOnlyAllowedFields(['email', 'alertEmail', 'emailAlertsEnabled', 'fcmTokens', 'updatedAt']) &&
+        hasRequiredFields(['email', 'alertEmail', 'emailAlertsEnabled', 'fcmTokens', 'updatedAt']) &&
+        isValidEmail(data.email) &&
+        (data.alertEmail == null || data.alertEmail == '' || isValidEmail(data.alertEmail)) &&
+        data.emailAlertsEnabled is bool &&
+        isValidList(data.fcmTokens, 20) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPairingCodeCreate(data, code) {
+      return hasOnlyAllowedFields(['code', 'adminUid', 'deviceName', 'deviceId', 'used', 'expiresAt', 'createdAt']) &&
+        hasRequiredFields(['code', 'adminUid', 'deviceName', 'deviceId', 'used', 'expiresAt', 'createdAt']) &&
+        data.code is string &&
+        data.code == code &&
+        data.code.matches('^[0-9]{6}$') &&
+        data.adminUid is string &&
+        data.adminUid == request.auth.uid &&
+        data.deviceName is string &&
+        data.deviceName.size() >= 1 &&
+        data.deviceName.size() <= 80 &&
+        data.deviceId is string &&
+        data.deviceId.size() >= 8 &&
+        data.deviceId.size() <= 128 &&
+        data.deviceId.matches('^[a-zA-Z0-9_-]+$') &&
+        data.used == false &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time &&
+        data.expiresAt is timestamp &&
+        data.expiresAt > request.time &&
+        data.expiresAt <= request.time + duration.value(1, 'h');
+    }
+
+    function isValidDevice(data, deviceId) {
+      return hasOnlyAllowedFields([
+          'deviceId', 'name', 'ownerUid', 'ownerName', 'ownerPhone',
+          'ownerEmail', 'category', 'adminUid', 'pairedAt', 'status',
+          'lastPingAt', 'lastServerTimeSyncAt', 'consecutiveMissedPings',
+          'offlineAlertSent', 'unregisteredAlertSent', 'fcmToken',
+          'batteryLevel', 'isCharging', 'deviceOwnerActive',
+          'appVersion', 'permissions'
+        ]) &&
+        hasRequiredFields([
+          'deviceId', 'name', 'adminUid', 'pairedAt', 'status',
+          'lastPingAt', 'lastServerTimeSyncAt', 'consecutiveMissedPings',
+          'offlineAlertSent', 'unregisteredAlertSent', 'fcmToken',
+          'batteryLevel', 'isCharging', 'deviceOwnerActive',
+          'appVersion', 'permissions'
+        ]) &&
+        data.deviceId is string &&
+        data.deviceId == deviceId &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100)) &&
+        (!('ownerPhone' in data) || (data.ownerPhone is string && data.ownerPhone.size() <= 32)) &&
+        (!('ownerEmail' in data) || data.ownerEmail == '' || isValidEmail(data.ownerEmail)) &&
+        (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 50)) &&
+        data.adminUid is string &&
+        data.adminUid.size() >= 1 &&
+        data.adminUid.size() <= 128 &&
+        data.pairedAt is timestamp &&
+        data.status in ['online', 'offline', 'unregistered'] &&
+        data.lastPingAt is timestamp &&
+        data.lastServerTimeSyncAt is timestamp &&
+        data.consecutiveMissedPings is int &&
+        data.consecutiveMissedPings >= 0 &&
+        data.consecutiveMissedPings <= 1000000 &&
+        data.offlineAlertSent is bool &&
+        data.unregisteredAlertSent is bool &&
+        (data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+        data.batteryLevel is int &&
+        data.batteryLevel >= 0 &&
+        data.batteryLevel <= 100 &&
+        data.isCharging is bool &&
+        data.deviceOwnerActive is bool &&
+        data.appVersion is string &&
+        data.appVersion.size() <= 40 &&
+        isValidPermissionsMap(data.permissions);
+    }
+
+    function isValidDeviceTelemetryUpdate(deviceId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isValidDevice(request.resource.data, deviceId) &&
+        changed.hasOnly([
+          'lastPingAt', 'lastServerTimeSyncAt', 'fcmToken',
+          'batteryLevel', 'isCharging', 'deviceOwnerActive',
+          'appVersion', 'permissions'
+        ]) &&
+        (!changed.hasAny(['lastPingAt']) || request.resource.data.lastPingAt == request.time) &&
+        (!changed.hasAny(['lastServerTimeSyncAt']) || request.resource.data.lastServerTimeSyncAt == request.time);
+    }
+
+    function isValidConfigRules(data) {
+      return hasOnlyAllowedFields([
+          'allowedDomains', 'blockedWords', 'blockAdultSites',
+          'blockPlayStore', 'blockApkInstalls', 'autoLockNewApps',
+          'alwaysAllowedPackages', 'updatedAt', 'updatedBy'
+        ]) &&
+        hasRequiredFields([
+          'allowedDomains', 'blockedWords', 'blockAdultSites',
+          'blockPlayStore', 'blockApkInstalls', 'autoLockNewApps',
+          'alwaysAllowedPackages', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidList(data.allowedDomains, 500) &&
+        isValidList(data.blockedWords, 500) &&
+        isValidList(data.alwaysAllowedPackages, 200) &&
+        data.blockAdultSites is bool &&
+        data.blockPlayStore is bool &&
+        data.blockApkInstalls is bool &&
+        data.autoLockNewApps is bool &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidApp(data, packageName) {
+      return hasOnlyAllowedFields([
+          'packageName', 'appName', 'versionName',
+          'isSystemApp', 'isAlwaysAllowedSystem', 'installedAt', 'lastSeenAt',
+          'usedTodayMinutes', 'usageDateKey',
+          'isNewPending', 'blocked', 'timeoutUntil', 'alwaysAllowed', 'dailyLimitMinutes',
+          'scheduleEnabled', 'blockedStartHour', 'blockedStartMinute',
+          'blockedEndHour', 'blockedEndMinute', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'packageName', 'appName', 'versionName',
+          'isSystemApp', 'isAlwaysAllowedSystem', 'installedAt', 'lastSeenAt',
+          'usedTodayMinutes', 'usageDateKey',
+          'isNewPending', 'blocked', 'alwaysAllowed', 'dailyLimitMinutes',
+          'scheduleEnabled', 'blockedStartHour', 'blockedStartMinute',
+          'blockedEndHour', 'blockedEndMinute', 'updatedAt'
+        ]) &&
+        data.packageName is string &&
+        data.packageName == packageName &&
+        data.packageName.size() >= 1 &&
+        data.packageName.size() <= 200 &&
+        data.appName is string &&
+        data.appName.size() >= 1 &&
+        data.appName.size() <= 120 &&
+        data.versionName is string &&
+        data.versionName.size() <= 64 &&
+        data.isSystemApp is bool &&
+        data.isAlwaysAllowedSystem is bool &&
+        data.installedAt is timestamp &&
+        data.lastSeenAt is timestamp &&
+        data.usedTodayMinutes is int &&
+        data.usedTodayMinutes >= 0 &&
+        data.usedTodayMinutes <= 1440 &&
+        data.usageDateKey is string &&
+        data.usageDateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.isNewPending is bool &&
+        data.blocked is bool &&
+        (!('timeoutUntil' in data) || data.timeoutUntil == null || data.timeoutUntil is timestamp) &&
+        data.alwaysAllowed is bool &&
+        data.dailyLimitMinutes is int &&
+        data.dailyLimitMinutes >= 0 &&
+        data.dailyLimitMinutes <= 1440 &&
+        data.scheduleEnabled is bool &&
+        data.blockedStartHour is int &&
+        data.blockedStartHour >= 0 &&
+        data.blockedStartHour <= 23 &&
+        data.blockedStartMinute is int &&
+        data.blockedStartMinute >= 0 &&
+        data.blockedStartMinute <= 59 &&
+        data.blockedEndHour is int &&
+        data.blockedEndHour >= 0 &&
+        data.blockedEndHour <= 23 &&
+        data.blockedEndMinute is int &&
+        data.blockedEndMinute >= 0 &&
+        data.blockedEndMinute <= 59 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceAppCreate(data, packageName) {
+      return isValidApp(data, packageName) &&
+        data.lastSeenAt == request.time &&
+        data.updatedAt == request.time &&
+        (!('timeoutUntil' in data) || data.timeoutUntil == null) &&
+        data.alwaysAllowed == false &&
+        data.dailyLimitMinutes == 0 &&
+        data.scheduleEnabled == false &&
+        (
+          (data.isAlwaysAllowedSystem == true &&
+           data.isSystemApp == true &&
+           data.blocked == false &&
+           data.isNewPending == false) ||
+          (data.isAlwaysAllowedSystem == false &&
+           data.isNewPending == true &&
+           data.blocked == true)
+        );
+    }
+
+    function isValidDeviceAppUpdate(packageName) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isValidApp(request.resource.data, packageName) &&
+        changed.hasOnly([
+          'appName', 'versionName', 'lastSeenAt',
+          'usedTodayMinutes', 'usageDateKey'
+        ]) &&
+        (!changed.hasAny(['lastSeenAt']) || request.resource.data.lastSeenAt == request.time);
+    }
+
+    function isValidGrant(data, packageName) {
+      return hasOnlyAllowedFields([
+          'packageName', 'appName', 'grantType', 'minutesGranted',
+          'grantedAt', 'expiresAt', 'requestId', 'revoked'
+        ]) &&
+        hasRequiredFields([
+          'packageName', 'appName', 'grantType', 'minutesGranted',
+          'grantedAt', 'expiresAt', 'requestId', 'revoked'
+        ]) &&
+        data.packageName is string &&
+        data.packageName == packageName &&
+        data.packageName.size() >= 1 &&
+        data.packageName.size() <= 200 &&
+        data.appName is string &&
+        data.appName.size() >= 1 &&
+        data.appName.size() <= 120 &&
+        data.grantType in ['minutes', 'day_pass'] &&
+        data.minutesGranted is int &&
+        (
+          (data.grantType == 'day_pass' && data.minutesGranted == 0) ||
+          (data.grantType == 'minutes' && data.minutesGranted in [5, 15, 30, 60])
+        ) &&
+        data.grantedAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.expiresAt > data.grantedAt &&
+        data.requestId is string &&
+        data.requestId.size() <= 128 &&
+        data.revoked is bool;
+    }
+
+    function isValidRequest(data, requestId) {
+      return hasOnlyAllowedFields([
+          'requestId', 'packageName', 'appName', 'requestType',
+          'requestedMinutes', 'note', 'status', 'createdAt',
+          'resolvedAt', 'resolvedBy', 'expiresAt'
+        ]) &&
+        hasRequiredFields([
+          'requestId', 'packageName', 'appName', 'requestType',
+          'requestedMinutes', 'note', 'status', 'createdAt',
+          'resolvedAt', 'resolvedBy', 'expiresAt'
+        ]) &&
+        data.requestId is string &&
+        data.requestId == requestId &&
+        data.requestId.size() >= 1 &&
+        data.requestId.size() <= 128 &&
+        data.packageName is string &&
+        data.packageName.size() >= 1 &&
+        data.packageName.size() <= 200 &&
+        data.appName is string &&
+        data.appName.size() >= 1 &&
+        data.appName.size() <= 120 &&
+        data.requestType in ['minutes', 'day_pass'] &&
+        data.requestedMinutes is int &&
+        (
+          (data.requestType == 'day_pass' && data.requestedMinutes == 0) ||
+          (data.requestType == 'minutes' && data.requestedMinutes in [5, 15, 30, 60])
+        ) &&
+        data.note is string &&
+        data.note.size() <= 200 &&
+        data.status in ['pending', 'approved', 'denied', 'expired'] &&
+        data.createdAt is timestamp &&
+        (data.resolvedAt == null || data.resolvedAt is timestamp) &&
+        (data.resolvedBy == null || (data.resolvedBy is string && data.resolvedBy.size() >= 1 && data.resolvedBy.size() <= 128)) &&
+        (data.expiresAt == null || data.expiresAt is timestamp);
+    }
+
+    function isValidDeviceRequestCreate(data, requestId) {
+      return isValidRequest(data, requestId) &&
+        data.status == 'pending' &&
+        data.createdAt == request.time &&
+        data.resolvedAt == null &&
+        data.resolvedBy == null &&
+        data.expiresAt == null;
+    }
+
+    function isValidAdminRequestUpdate(data, requestId) {
+      let prevStatus = resource.data.status;
+      let nextStatus = data.status;
+      return isValidRequest(data, requestId) &&
+        areImmutableFieldsUnchanged([
+          'requestId', 'packageName', 'appName', 'requestType',
+          'requestedMinutes', 'note', 'createdAt'
+        ]) &&
+        (
+          (prevStatus == 'pending' && nextStatus == 'approved' &&
+           data.resolvedBy == request.auth.uid &&
+           data.resolvedAt is timestamp &&
+           data.expiresAt is timestamp &&
+           data.expiresAt > request.time) ||
+          (prevStatus == 'pending' && nextStatus == 'denied' &&
+           data.resolvedBy == request.auth.uid &&
+           data.resolvedAt is timestamp &&
+           data.expiresAt == null) ||
+          ((prevStatus == 'pending' || prevStatus == 'approved') &&
+           nextStatus == 'expired' &&
+           data.resolvedAt is timestamp)
+        );
+    }
+
+    function isValidDeviceEventCreate(data, eventId) {
+      return hasOnlyAllowedFields([
+          'eventId', 'type', 'detail', 'packageName',
+          'severity', 'createdAt', 'alertSent'
+        ]) &&
+        hasRequiredFields([
+          'eventId', 'type', 'detail', 'packageName',
+          'severity', 'createdAt', 'alertSent'
+        ]) &&
+        data.eventId is string &&
+        data.eventId == eventId &&
+        data.eventId.size() >= 1 &&
+        data.eventId.size() <= 128 &&
+        data.type in [
+          'uninstall_attempt', 'force_stop_attempt', 'settings_blocked',
+          'permission_lost', 'clock_tamper', 'new_app_installed'
+        ] &&
+        data.detail is string &&
+        data.detail.size() >= 1 &&
+        data.detail.size() <= 300 &&
+        (data.packageName == null || (data.packageName is string && data.packageName.size() <= 200)) &&
+        data.severity in ['info', 'warning', 'critical'] &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time &&
+        data.alertSent == false;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Admin profile & notification preferences (strictly owner-only PII protection)
+    match /admins/{adminUid} {
+      allow read: if isAdmin() && isOwner(adminUid);
+      allow create: if isAdmin() && isOwner(adminUid) && isValidAdminProfile(request.resource.data);
+      allow update: if isAdmin() && isOwner(adminUid) && isValidAdminProfile(request.resource.data);
+      allow delete: if false;
+    }
+
+    // 2. Short-lived 6-digit device pairing codes (Admin-only; Cloud Function consumes via Admin SDK)
+    match /pairingCodes/{code} {
+      allow read: if isAdmin() && resource.data.adminUid == request.auth.uid;
+      allow create: if isAdmin() &&
+        code.matches('^[0-9]{6}$') &&
+        isValidPairingCodeCreate(request.resource.data, code);
+      allow update: if false;
+      allow delete: if isAdmin() && resource.data.adminUid == request.auth.uid;
+    }
+
+    // 3. Controlled Android devices
+    match /devices/{deviceId} {
+      allow read: if (isAdmin() && resource.data.adminUid == request.auth.uid) ||
+        isDevice(deviceId);
+      // Created exclusively by registerFilteredUser or pairDevice Cloud Function (Admin SDK)
+      allow create: if false;
+      allow update: if (
+          isAdmin() &&
+          resource.data.adminUid == request.auth.uid &&
+          isValidDevice(request.resource.data, deviceId) &&
+          areImmutableFieldsUnchanged(['deviceId', 'adminUid', 'pairedAt', 'ownerUid'])
+        ) || (
+          isDevice(deviceId) &&
+          isValidDeviceTelemetryUpdate(deviceId)
+        );
+      allow delete: if isAdmin() && resource.data.adminUid == request.auth.uid;
+
+      // 4. Admin-controlled global rules (Device read-only)
+      match /config/rules {
+        allow read: if isAdminOwnerOfDevice(deviceId) ||
+          (isDevice(deviceId) && deviceExists(deviceId));
+        allow create: if isAdminOwnerOfDevice(deviceId) &&
+          isValidConfigRules(request.resource.data);
+        allow update: if isAdminOwnerOfDevice(deviceId) &&
+          isValidConfigRules(request.resource.data);
+        allow delete: if isAdminOwnerOfDevice(deviceId);
+      }
+
+      // 5. Installed apps & per-app policies
+      match /apps/{packageName} {
+        allow read: if isAdminOwnerOfDevice(deviceId) ||
+          (isDevice(deviceId) && deviceExists(deviceId));
+        allow create: if (
+            isAdminOwnerOfDevice(deviceId) &&
+            isValidApp(request.resource.data, packageName)
+          ) || (
+            isDevice(deviceId) &&
+            deviceExists(deviceId) &&
+            isValidDeviceAppCreate(request.resource.data, packageName)
+          );
+        allow update: if (
+            isAdminOwnerOfDevice(deviceId) &&
+            isValidApp(request.resource.data, packageName) &&
+            areImmutableFieldsUnchanged(['packageName', 'installedAt'])
+          ) || (
+            isDevice(deviceId) &&
+            deviceExists(deviceId) &&
+            isValidDeviceAppUpdate(packageName)
+          );
+        allow delete: if isAdminOwnerOfDevice(deviceId);
+      }
+
+      // 6. Temporary unlock grants (Admin read/write/delete; Device read-only)
+      match /grants/{packageName} {
+        allow read: if isAdminOwnerOfDevice(deviceId) ||
+          (isDevice(deviceId) && deviceExists(deviceId));
+        allow create: if isAdminOwnerOfDevice(deviceId) &&
+          isValidGrant(request.resource.data, packageName) &&
+          request.resource.data.grantedAt == request.time &&
+          request.resource.data.expiresAt > request.time;
+        allow update: if isAdminOwnerOfDevice(deviceId) &&
+          isValidGrant(request.resource.data, packageName) &&
+          areImmutableFieldsUnchanged(['packageName']);
+        allow delete: if isAdminOwnerOfDevice(deviceId);
+      }
+
+      // 7. Minute & Day Pass requests (Device read/create only; Admin read/update/delete)
+      match /requests/{requestId} {
+        allow read: if isAdminOwnerOfDevice(deviceId) ||
+          (isDevice(deviceId) && deviceExists(deviceId));
+        allow create: if isDevice(deviceId) &&
+          deviceExists(deviceId) &&
+          isValidDeviceRequestCreate(request.resource.data, requestId);
+        allow update: if isAdminOwnerOfDevice(deviceId) &&
+          isValidAdminRequestUpdate(request.resource.data, requestId);
+        allow delete: if isAdminOwnerOfDevice(deviceId);
+      }
+
+      // 8. Append-only tamper & audit events (Device create-only; Admin read/delete)
+      match /events/{eventId} {
+        allow read: if isAdminOwnerOfDevice(deviceId);
+        allow create: if isDevice(deviceId) &&
+          deviceExists(deviceId) &&
+          isValidDeviceEventCreate(request.resource.data, eventId);
+        allow update: if false;
+        allow delete: if isAdminOwnerOfDevice(deviceId);
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phone Control</string>
+    <string name="accessibility_service_description">Enforces admin app limits, blocks tampering with system settings, and filters blocked sites and words.</string>
+</resources>

@@ -1,0 +1,2 @@
+-keep class com.phonecontrol.guard.data.** { *; }
+-keep class com.phonecontrol.guard.admin.ControlDeviceAdminReceiver { *; }

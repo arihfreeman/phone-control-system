@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Pure black rounded tile with crisp hairline border -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#000000" stroke="#333333" stroke-width="2.5" />
+  <!-- Minimalist phone silhouette (outer white frame) -->
+  <rect x="19" y="10" width="26" height="44" rx="5" fill="none" stroke="#FFFFFF" stroke-width="3.5" />
+  <!-- Minimal padlock body centered inside phone -->
+  <rect x="25" y="29" width="14" height="12" rx="2.5" fill="#FFFFFF" />
+  <!-- Padlock shackle -->
+  <path d="M28 29v-3.5a4 4 0 0 1 8 0V29" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" />
+  <!-- Crisp black keyhole cut inside lock -->
+  <circle cx="32" cy="34.2" r="1.7" fill="#000000" />
+  <rect x="31.2" y="34.8" width="1.6" height="3.2" rx="0.8" fill="#000000" />
+  <!-- Subtle speaker pill at top of phone -->
+  <line x1="28.5" y1="15.5" x2="35.5" y2="15.5" stroke="#8C8C8C" stroke-width="2" stroke-linecap="round" />
+</svg>

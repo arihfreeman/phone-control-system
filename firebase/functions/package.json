@@ -1,0 +1,23 @@
+{
+  "name": "phone-control-functions",
+  "version": "1.0.0",
+  "description": "Cloud Functions for Phone Control System (Server Time, Pairing, Alerts, Health Checks)",
+  "scripts": {
+    "build": "tsc",
+    "build:watch": "tsc --watch",
+    "setup-admin": "ts-node scripts/setup-admin.ts"
+  },
+  "engines": {
+    "node": "22"
+  },
+  "main": "lib/index.js",
+  "dependencies": {
+    "firebase-admin": "^13.0.1",
+    "firebase-functions": "^6.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,32 @@
+# Built-in offline adult domain blocklist (paired with Cloudflare Family DNS 1.1.1.3)
+# Add additional domains here or manage dynamically from Admin Website Tab 1.
+pornhub.com
+xvideos.com
+xnxx.com
+xhamster.com
+redtube.com
+youporn.com
+tube8.com
+spankbang.com
+chaturbate.com
+onlyfans.com
+brazzers.com
+eporner.com
+tnaflix.com
+txxx.com
+youjizz.com
+motherless.com
+rule34.xxx
+nhentai.net
+hanime.tv
+stripchat.com
+bongacams.com
+livejasmin.com
+cam4.com
+myfreecams.com
+adultfriendfinder.com
+fapello.com
+erome.com
+beeg.com
+xv-videos1.com
+hqporner.com

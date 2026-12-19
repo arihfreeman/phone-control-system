@@ -1,0 +1,24 @@
+{
+  "_comment": "Replace this file with the real google-services.json downloaded from Firebase Console (Project Settings -> Your Android App com.phonecontrol.guard) and rename to google-services.json",
+  "project_info": {
+    "project_number": "000000000000",
+    "project_id": "YOUR_FIREBASE_PROJECT_ID",
+    "storage_bucket": "YOUR_FIREBASE_PROJECT_ID.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+        "android_client_info": {
+          "package_name": "com.phonecontrol.guard"
+        }
+      },
+      "api_key": [
+        {
+          "current_key": "REPLACE_WITH_REAL_API_KEY"
+        }
+      ]
+    }
+  ],
+  "configuration_version": "1"
+}
