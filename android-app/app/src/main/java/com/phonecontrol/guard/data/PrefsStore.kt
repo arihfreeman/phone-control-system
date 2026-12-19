@@ -30,14 +30,6 @@ class PrefsStore(context: Context) {
         get() = prefs.getString("owner_name", "") ?: ""
         set(value) = prefs.edit().putString("owner_name", value).apply()
 
-    var ownerPhone: String
-        get() = prefs.getString("owner_phone", "") ?: ""
-        set(value) = prefs.edit().putString("owner_phone", value).apply()
-
-    var ownerEmail: String
-        get() = prefs.getString("owner_email", "") ?: ""
-        set(value) = prefs.edit().putString("owner_email", value).apply()
-
     val isPaired: Boolean
         get() = !deviceId.isNullOrBlank()
 

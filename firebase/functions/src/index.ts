@@ -30,11 +30,20 @@ export const getServerTime = onRequest({ cors: true }, (_req, res) => {
   });
 });
 
+function nameToInternalEmail(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  return `${slug || 'user'}@phonecontrol.local`;
+}
+
 /**
- * Self-registration endpoint for a filtered Android phone user:
- * Creates a Firebase Auth account (Email + Password) with Name & Phone Number,
+ * Simple Name + Password registration for a filtered Android phone user:
+ * Creates a Firebase Auth account using an internal identifier derived from their Name,
  * assigns custom claims { role: 'device', deviceId }, attaches the phone to the admin dashboard,
- * and returns a customToken so the phone stays signed in permanently.
+ * and lets the phone stay signed in permanently.
  */
 export const registerFilteredUser = onRequest({ cors: true }, async (req, res) => {
   if (req.method !== 'POST') {
@@ -43,8 +52,6 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
   }
 
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-  const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const fcmToken = typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim() : null;
   const appVersion = typeof req.body?.appVersion === 'string' ? req.body.appVersion.trim() : '1.0.0';
@@ -53,21 +60,14 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
     res.status(400).json({ error: 'Please enter a valid name.' });
     return;
   }
-  if (phoneNumber.length < 5 || phoneNumber.length > 32) {
-    res.status(400).json({ error: 'Please enter a valid phone number.' });
-    return;
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    res.status(400).json({ error: 'Please enter a valid email address.' });
-    return;
-  }
-  if (password.length < 8) {
-    res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
     return;
   }
 
+  const internalEmail = nameToInternalEmail(name);
+
   try {
-    // Attach to the primary admin account (admins collection or DEFAULT_ADMIN_UID env)
     let adminUid = process.env.DEFAULT_ADMIN_UID || '';
     if (!adminUid) {
       const adminsSnap = await db.collection('admins').limit(1).get();
@@ -79,7 +79,7 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
     }
 
     const userRecord = await admin.auth().createUser({
-      email,
+      email: internalEmail,
       password,
       displayName: name,
     });
@@ -96,11 +96,9 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
 
     batch.set(deviceRef, {
       deviceId,
-      name: `${name}'s Phone`,
+      name,
       ownerUid: userRecord.uid,
       ownerName: name,
-      ownerPhone: phoneNumber,
-      ownerEmail: email,
       category: 'Unassigned',
       adminUid,
       pairedAt: nowTs,
@@ -139,14 +137,15 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
 
     res.status(200).json({
       deviceId,
-      deviceName: `${name}'s Phone`,
+      deviceName: name,
       ownerName: name,
+      internalEmail,
       serverTimeMs: Date.now(),
     });
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
     if (code === 'auth/email-already-exists') {
-      res.status(409).json({ error: 'An account with this email already exists. Use Sign In.' });
+      res.status(409).json({ error: 'That name is already registered. Use Sign In instead.' });
       return;
     }
     logger.error('registerFilteredUser error', err);

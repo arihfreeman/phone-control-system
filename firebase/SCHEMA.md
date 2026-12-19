@@ -10,13 +10,9 @@ This document defines the complete Firestore schema for the Phone Control System
    - Profile & notification settings stored in `admins/{adminUid}`.
 
 2. **Controlled Android Device (Filtered User Account)**:
-   - On first launch on the Android phone, the user signs up with **Name, Phone Number, Email, and Password** (via `registerFilteredUser` Cloud Function) or signs in with Email & Password, and **stays signed in persistently** via Firebase Auth.
-   - The Cloud Function assigns custom claims `{ role: "device", deviceId: "<deviceId>" }` and attaches the device to the admin account automatically (optional 6-digit pairing code still supported as fallback).
-   - The phone **never** possesses admin credentials and is strictly limited by `firestore.rules` to:
-     - Reading its own config, apps, grants, and requests.
-     - Updating only device-owned telemetry/status fields (pings, battery, permissions, FCM token, installed app metadata).
-     - Creating new time/Day Pass requests (cannot modify `status` or approve/deny).
-     - Creating tamper/bypass events (append-only, cannot edit or delete).
+   - On first launch on the Android phone, the user signs up with **Name and Password only** (via `registerFilteredUser` Cloud Function) and **stays signed in persistently** via Firebase Auth.
+   - The Cloud Function maps their Name to an internal auth identifier (`<slug>@phonecontrol.local`), assigns custom claims `{ role: "device", deviceId: "<deviceId>" }`, and links the phone to the Admin dashboard.
+   - The phone **never** possesses admin credentials and is strictly limited by `firestore.rules`.
 
 ---
 
@@ -43,11 +39,9 @@ Short-lived 6-digit pairing codes created by an admin (Admin-only write; Cloud F
 ### 3. `devices/{deviceId}`
 Root document for a controlled Android phone.
 - `deviceId`: `string`
-- `name`: `string` (display label, defaults to `ownerName`'s Phone)
+- `name`: `string` (person's display name)
 - `ownerUid`: `string` (filtered user's Firebase Auth UID)
-- `ownerName`: `string` (full name provided at phone signup)
-- `ownerPhone`: `string` (phone number provided at phone signup)
-- `ownerEmail`: `string` (email provided at phone signup)
+- `ownerName`: `string` (person's name provided at phone signup)
 - `category`: `string` (admin-assigned group, e.g. `"Family"`, `"Students"`, `"Team"`, `"Unassigned"`)
 - `adminUid`: `string`
 - `pairedAt`: `timestamp`

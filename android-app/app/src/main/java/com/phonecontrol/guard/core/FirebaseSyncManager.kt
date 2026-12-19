@@ -43,14 +43,20 @@ class FirebaseSyncManager(
     private var appsListener: ListenerRegistration? = null
     private var grantsListener: ListenerRegistration? = null
 
+    private fun nameToInternalEmail(name: String): String {
+        val slug = name.trim().lowercase()
+            .replace(Regex("[^a-z0-9]+"), ".")
+            .trim('.')
+            .ifEmpty { "user" }
+        return "$slug@phonecontrol.local"
+    }
+
     /**
-     * Registers a new filtered phone user (Name, Phone Number, Email, Password)
-     * and signs them in permanently via Firebase Auth Email/Password persistence.
+     * Registers a new filtered phone user with Name + Password only
+     * and signs them in permanently via Firebase Auth persistence.
      */
     suspend fun registerAccount(
         name: String,
-        phoneNumber: String,
-        email: String,
         password: String,
         functionsBaseUrl: String
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -75,8 +81,6 @@ class FirebaseSyncManager(
 
             val payload = JSONObject().apply {
                 put("name", name.trim())
-                put("phoneNumber", phoneNumber.trim())
-                put("email", email.trim().lowercase())
                 put("password", password)
                 put("fcmToken", fcmToken ?: JSONObject.NULL)
                 put("appVersion", BuildConfig.VERSION_NAME)
@@ -98,18 +102,15 @@ class FirebaseSyncManager(
 
             val json = JSONObject(body)
             val deviceId = json.getString("deviceId")
-            val deviceName = json.optString("deviceName", "${name.trim()}'s Phone")
+            val internalEmail = json.optString("internalEmail", nameToInternalEmail(name))
             val serverMs = json.optLong("serverTimeMs", 0L)
             if (serverMs > 0L) serverTime.recordServerTime(serverMs)
 
-            // Sign in permanently with Firebase Auth Email/Password (persists across reboots)
-            auth.signInWithEmailAndPassword(email.trim().lowercase(), password).await()
+            auth.signInWithEmailAndPassword(internalEmail, password).await()
 
             prefs.deviceId = deviceId
-            prefs.deviceName = deviceName
+            prefs.deviceName = name.trim()
             prefs.ownerName = name.trim()
-            prefs.ownerPhone = phoneNumber.trim()
-            prefs.ownerEmail = email.trim().lowercase()
 
             syncInstalledApps()
             sendHealthPing()
@@ -124,15 +125,15 @@ class FirebaseSyncManager(
     }
 
     /**
-     * Signs in an existing filtered phone account with Email & Password and stays signed in.
+     * Signs in an existing filtered phone account with Name + Password and stays signed in.
      */
     suspend fun signInExistingAccount(
-        email: String,
+        name: String,
         password: String
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val cleanEmail = email.trim().lowercase()
-            val cred = auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            val internalEmail = nameToInternalEmail(name)
+            val cred = auth.signInWithEmailAndPassword(internalEmail, password).await()
             val tokenResult = cred.user?.getIdToken(true)?.await()
             val role = tokenResult?.claims?.get("role") as? String
             val deviceId = tokenResult?.claims?.get("deviceId") as? String
@@ -140,16 +141,15 @@ class FirebaseSyncManager(
             if (role != "device" || deviceId.isNullOrBlank()) {
                 auth.signOut()
                 return@withContext Result.failure(
-                    IllegalStateException("This account is not a registered filtered phone account.")
+                    IllegalStateException("Account not found.")
                 )
             }
 
             val snap = firestore.collection("devices").document(deviceId).get().await()
+            val savedName = snap.getString("ownerName") ?: name.trim()
             prefs.deviceId = deviceId
-            prefs.deviceName = snap.getString("name") ?: "Controlled Phone"
-            prefs.ownerName = snap.getString("ownerName") ?: ""
-            prefs.ownerPhone = snap.getString("ownerPhone") ?: ""
-            prefs.ownerEmail = cleanEmail
+            prefs.deviceName = savedName
+            prefs.ownerName = savedName
 
             serverTime.syncFromServer()
             syncInstalledApps()

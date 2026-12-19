@@ -60,8 +60,6 @@ export interface SyncedFilterRules {
 export interface SyncedPersonDevice {
   id: string;
   name: string;
-  phoneNumber: string;
-  email: string;
   category: string;
   status: 'online' | 'offline';
   lastCheckIn: string;
@@ -84,7 +82,7 @@ export interface DemoSystemState {
   events: SyncedEvent[];
 }
 
-const STORAGE_KEY = 'pc_multi_person_state_v4';
+const STORAGE_KEY = 'pc_multi_person_state_v5';
 const PHONE_SESSION_KEY = 'pc_phone_signed_in_person_id';
 
 export const INSTALLABLE_DEMO_APPS: Array<{
@@ -378,8 +376,6 @@ export function createInitialState(): DemoSystemState {
       {
         id: 'person-david',
         name: 'David Cohen',
-        phoneNumber: '+1 555-204-8811',
-        email: 'david.cohen@mail.com',
         category: 'Family',
         status: 'online',
         lastCheckIn: '2m ago',
@@ -392,8 +388,6 @@ export function createInitialState(): DemoSystemState {
       {
         id: 'person-sarah',
         name: 'Sarah Miller',
-        phoneNumber: '+1 555-319-4420',
-        email: 'sarah.m@mail.com',
         category: 'Family',
         status: 'online',
         lastCheckIn: '4m ago',
@@ -409,8 +403,6 @@ export function createInitialState(): DemoSystemState {
       {
         id: 'person-jake',
         name: 'Jake Rivera',
-        phoneNumber: '+1 555-842-1190',
-        email: 'jake.rivera@school.edu',
         category: 'Students',
         status: 'online',
         lastCheckIn: '1m ago',
@@ -426,8 +418,6 @@ export function createInitialState(): DemoSystemState {
       {
         id: 'person-eli',
         name: 'Eli Brooks',
-        phoneNumber: '+1 555-609-7733',
-        email: 'eli@workteam.org',
         category: 'Team',
         status: 'offline',
         lastCheckIn: '18m ago (3 missed pings)',

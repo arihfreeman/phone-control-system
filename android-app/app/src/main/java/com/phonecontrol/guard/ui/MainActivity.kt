@@ -158,10 +158,8 @@ private fun SetupAndStatusScreen(
     var isPaired by remember { mutableStateOf(app.prefs.isPaired) }
     var authModeSignIn by remember { mutableStateOf(false) }
     var fullName by remember { mutableStateOf("") }
-    var phoneNumber by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var functionsUrl by remember { mutableStateOf(app.prefs.functionsBaseUrl) }
+    val functionsUrl = app.prefs.functionsBaseUrl
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var authBusy by remember { mutableStateOf(false) }
 
@@ -256,37 +254,25 @@ private fun SetupAndStatusScreen(
 
                 Text(
                     text = if (authModeSignIn) {
-                        "Sign in once with your email and password. This phone will stay signed in."
+                        "Sign in once with your name and password. This phone will stay signed in."
                     } else {
-                        "Create your account once so this phone stays signed in and appears under your name on the Admin dashboard."
+                        "Enter your name and password once. This phone will stay signed in."
                     },
                     color = p.textMuted,
                     fontSize = 14.sp,
                     lineHeight = 20.sp
                 )
 
-                if (!authModeSignIn) {
-                    MonoInputField(label = "Full Name", value = fullName, onValueChange = { fullName = it }, palette = p)
-                    MonoInputField(label = "Phone Number", value = phoneNumber, onValueChange = { phoneNumber = it }, palette = p)
-                }
-
-                MonoInputField(label = "Email", value = email, onValueChange = { email = it }, palette = p)
+                MonoInputField(label = "Name", value = fullName, onValueChange = { fullName = it }, palette = p)
                 MonoInputField(
-                    label = "Password (min 8 characters)",
+                    label = "Password",
                     value = password,
                     onValueChange = { password = it },
                     palette = p,
                     isPassword = true
                 )
 
-                val formValid = if (authModeSignIn) {
-                    email.contains("@") && password.length >= 6
-                } else {
-                    fullName.trim().isNotEmpty() &&
-                        phoneNumber.trim().length >= 5 &&
-                        email.contains("@") &&
-                        password.length >= 8
-                }
+                val formValid = fullName.trim().isNotEmpty() && password.length >= 6
 
                 MonoButton(
                     label = if (authBusy) {
@@ -305,17 +291,17 @@ private fun SetupAndStatusScreen(
                     scope.launch {
                         val sync = FirebaseSyncManager(app, app.db.dao(), app.prefs, app.serverTime, scope)
                         val result = if (authModeSignIn) {
-                            sync.signInExistingAccount(email, password)
+                            sync.signInExistingAccount(fullName, password)
                         } else {
-                            sync.registerAccount(fullName, phoneNumber, email, password, functionsUrl)
+                            sync.registerAccount(fullName, password, functionsUrl)
                         }
                         authBusy = false
                         if (result.isSuccess) {
                             isPaired = true
                             ControlForegroundService.start(app, syncNow = true)
-                            statusMsg = "Signed in permanently. Complete permissions below."
+                            statusMsg = "Signed in. Enable the permissions below."
                         } else {
-                            statusMsg = result.exceptionOrNull()?.message ?: "Authentication failed."
+                            statusMsg = result.exceptionOrNull()?.message ?: "Sign in failed."
                         }
                     }
                 }
@@ -331,7 +317,7 @@ private fun SetupAndStatusScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = if (allCoreReady) "PROTECTION ACTIVE" else "SETUP INCOMPLETE",
+                    text = if (allCoreReady) "ACTIVE" else "SETUP INCOMPLETE",
                     color = p.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -343,29 +329,15 @@ private fun SetupAndStatusScreen(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Medium
                 )
-                if (app.prefs.ownerEmail.isNotBlank() || app.prefs.ownerPhone.isNotBlank()) {
-                    Text(
-                        text = listOf(app.prefs.ownerPhone, app.prefs.ownerEmail)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · "),
-                        color = p.textMuted,
-                        fontSize = 13.sp
-                    )
-                }
                 Text(
                     text = if (allCoreReady) {
-                        "Signed in permanently. All core protections are active offline."
+                        "Signed in. Protections stay active offline."
                     } else {
-                        "Enable all required permissions below to finish setup."
+                        "Enable all permissions below."
                     },
                     color = p.textMuted,
                     fontSize = 14.sp
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                MonoButton(label = "Sync Now", primary = false, enabled = true, palette = p) {
-                    ControlForegroundService.start(app, syncNow = true)
-                    statusMsg = "Sync requested."
-                }
             }
         }
 

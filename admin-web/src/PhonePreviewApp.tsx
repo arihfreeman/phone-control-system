@@ -37,29 +37,27 @@ export const PhonePreviewApp: React.FC<{
     return saved && initial.people.some((p) => p.id === saved) ? saved : null;
   });
 
-  const [screen, setScreen] = useState<PhoneScreen>(() =>
-    getSavedPhoneSessionPersonId() ? 'home' : 'auth'
-  );
+  const [screen, setScreen] = useState<PhoneScreen>(() => {
+    const saved = getSavedPhoneSessionPersonId();
+    const initial = loadDemoState();
+    return saved && initial.people.some((p) => p.id === saved) ? 'home' : 'auth';
+  });
 
-  // Create Account / Sign In form (Name, Phone Number, Email, Password)
+  // Simple Name + Password signup/signin only
   const [authModeSignIn, setAuthModeSignIn] = useState(false);
   const [fullName, setFullName] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeBlock, setActiveBlock] = useState<ActiveBlockOverlay | null>(null);
   const [openedApp, setOpenedApp] = useState<SyncedPhoneApp | null>(null);
 
-  // BlockedActivity request state
   const [showRequestForm, setShowRequestForm] = useState(false);
   const [selectedOption, setSelectedOption] = useState<number>(15);
   const [note, setNote] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [cooldownByKey, setCooldownByKey] = useState<Record<string, boolean>>({});
 
-  // Setup Wizard state
   const [perms, setPerms] = useState({
     accessibility: true,
     usageAccess: true,
@@ -67,8 +65,6 @@ export const PhonePreviewApp: React.FC<{
     vpn: true,
     battery: true,
   });
-  const [deviceOwner, setDeviceOwner] = useState(false);
-  const [copiedAdb, setCopiedAdb] = useState(false);
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
   const [browserInput, setBrowserInput] = useState('');
   const [browserResult, setBrowserResult] = useState<string | null>(null);
@@ -99,12 +95,18 @@ export const PhonePreviewApp: React.FC<{
     e.preventDefault();
     setAuthError(null);
 
+    const cleanName = fullName.trim();
+    if (!cleanName || password.length < 6) {
+      setAuthError('Enter your name and a password (6+ characters).');
+      return;
+    }
+
     if (authModeSignIn) {
       const match = state.people.find(
-        (p) => p.email.toLowerCase() === email.trim().toLowerCase()
+        (p) => p.name.toLowerCase() === cleanName.toLowerCase()
       );
-      if (!match || password.length < 4) {
-        setAuthError('Account not found. Try david.cohen@mail.com or Create Account.');
+      if (!match) {
+        setAuthError('Name not found. Tap Create Account.');
         return;
       }
       setSavedPhoneSessionPersonId(match.id);
@@ -113,18 +115,10 @@ export const PhonePreviewApp: React.FC<{
       return;
     }
 
-    // Create Account (Name, Phone Number, Email, Password)
-    if (!fullName.trim() || phoneNumber.trim().length < 5 || !email.includes('@') || password.length < 8) {
-      setAuthError('Enter your Name, Phone Number, Email, and a Password (8+ chars).');
-      return;
-    }
-
     const newPersonId = `person-${Date.now()}`;
     const newPerson: SyncedPersonDevice = {
       id: newPersonId,
-      name: fullName.trim(),
-      phoneNumber: phoneNumber.trim(),
-      email: email.trim().toLowerCase(),
+      name: cleanName,
       category: 'Unassigned',
       status: 'online',
       lastCheckIn: 'Just now',
@@ -143,9 +137,7 @@ export const PhonePreviewApp: React.FC<{
     setSavedPhoneSessionPersonId(newPersonId);
     setSignedInPersonId(newPersonId);
     setScreen('home');
-    setHomeNotice(
-      `Account created for ${newPerson.name} — stays signed in on this phone and now appears on the Admin Page!`
-    );
+    setHomeNotice(`Signed in as ${newPerson.name}.`);
   }
 
   function handleTapPhoneApp(app: SyncedPhoneApp) {
@@ -170,41 +162,13 @@ export const PhonePreviewApp: React.FC<{
     }
   }
 
-  function triggerAntiBypassTest(title: string, detail: string) {
-    if (!currentPerson) return;
-    commit((prev) => ({
-      ...prev,
-      events: [
-        {
-          eventId: `ev-${Date.now()}`,
-          personId: currentPerson.id,
-          personName: currentPerson.name,
-          type: 'settings_blocked',
-          detail,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-        ...prev.events,
-      ],
-    }));
-    setActiveBlock({
-      packageName: 'com.android.settings',
-      appName: 'Settings',
-      reasonTitle: title,
-      reasonDetail: detail,
-      allowRequest: false,
-    });
-    setShowRequestForm(false);
-    setFeedback(null);
-    setScreen('blocked');
-  }
-
   function testBrowserUrl(rawUrl: string) {
     if (!currentPerson) return;
     const clean = rawUrl.trim();
     if (!clean) return;
     const verdict = evaluateDemoWebsite(clean, currentPerson.rules);
     if (verdict.allowed) {
-      setBrowserResult(`Opened ${verdict.host} — on whitelist.`);
+      setBrowserResult(`Allowed: ${verdict.host}`);
     } else {
       setBrowserResult(null);
       setActiveBlock({
@@ -224,10 +188,7 @@ export const PhonePreviewApp: React.FC<{
     if (!currentPerson) return;
     const existingPkgs = new Set(currentPerson.apps.map((a) => a.packageName));
     const candidate = INSTALLABLE_DEMO_APPS.find((c) => !existingPkgs.has(c.packageName));
-    if (!candidate) {
-      setHomeNotice('All sample apps are already installed on this phone.');
-      return;
-    }
+    if (!candidate) return;
 
     const newApp: SyncedPhoneApp = {
       packageName: candidate.packageName,
@@ -264,7 +225,7 @@ export const PhonePreviewApp: React.FC<{
         ...prev.events,
       ],
     }));
-    setHomeNotice(`Installed ${candidate.appName} — auto-locked and sent to Admin Page.`);
+    setHomeNotice(`Installed ${candidate.appName} (auto-locked).`);
   }
 
   function sendRequest() {
@@ -296,12 +257,10 @@ export const PhonePreviewApp: React.FC<{
       ],
     }));
 
-    setFeedback(`Request sent to admin (${label}). Next request allowed in 10 minutes.`);
+    setFeedback(`Request sent (${label}).`);
     setNote('');
   }
 
-  const adbCmd =
-    'adb shell dpm set-device-owner com.phonecontrol.guard/.admin.ControlDeviceAdminReceiver';
   const inCooldown =
     currentPerson && activeBlock
       ? Boolean(cooldownByKey[`${currentPerson.id}:${activeBlock.packageName}`])
@@ -320,47 +279,30 @@ export const PhonePreviewApp: React.FC<{
         gap: 20,
       }}
     >
-      {/* Top Preview Switcher Bar */}
       <div
         style={{
           width: '100%',
-          maxWidth: 420,
+          maxWidth: 390,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           borderBottom: '1px solid var(--border)',
           paddingBottom: 14,
-          gap: 10,
         }}
       >
         <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-          <button
-            type="button"
-            className="text-btn"
-            style={{
-              color: screen === 'auth' ? 'var(--text)' : 'var(--text-muted)',
-              fontWeight: screen === 'auth' ? 600 : 400,
-            }}
-            onClick={() => setScreen('auth')}
-          >
-            New Person
-          </button>
-          {currentPerson && (
+          {currentPerson ? (
             <>
               <button
                 type="button"
                 className="text-btn"
                 style={{
-                  color:
-                    screen === 'home' || screen === 'blocked' || screen === 'open_app'
-                      ? 'var(--text)'
-                      : 'var(--text-muted)',
-                  fontWeight:
-                    screen === 'home' || screen === 'blocked' || screen === 'open_app' ? 600 : 400,
+                  color: screen !== 'setup' ? 'var(--text)' : 'var(--text-muted)',
+                  fontWeight: screen !== 'setup' ? 600 : 400,
                 }}
                 onClick={() => setScreen('home')}
               >
-                Phone Apps
+                Apps
               </button>
               <button
                 type="button"
@@ -374,6 +316,8 @@ export const PhonePreviewApp: React.FC<{
                 Setup
               </button>
             </>
+          ) : (
+            <span className="row-sub">Android Phone</span>
           )}
         </div>
         <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
@@ -381,48 +325,33 @@ export const PhonePreviewApp: React.FC<{
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
           <a href="/" className="text-btn" style={{ textDecoration: 'none' }}>
-            Admin View
+            Admin
           </a>
         </div>
       </div>
 
-      {/* Simulated Android Phone Frame */}
+      {/* Android Phone Frame */}
       <div
         style={{
           width: '100%',
           maxWidth: 390,
-          minHeight: 720,
+          minHeight: 700,
           border: '1px solid var(--border-strong)',
           background: 'var(--bg)',
           display: 'flex',
           flexDirection: 'column',
         }}
       >
-        <div
-          style={{
-            padding: '10px 18px',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            fontSize: 12,
-            color: 'var(--text-muted)',
-          }}
-          className="mono"
-        >
-          <span>06:43</span>
-          <span>{currentPerson ? `${currentPerson.name} · VPN` : 'Android APK'}</span>
-        </div>
-
-        {/* SCREEN 0: First-Time Phone Sign Up / Sign In (Stays Signed In Permanently) */}
+        {/* SCREEN 0: Ultra-Simple Name + Password Sign Up / Sign In */}
         {screen === 'auth' && (
           <div
             style={{
               flex: 1,
-              padding: 24,
+              padding: 28,
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'center',
-              gap: 20,
+              gap: 22,
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -432,7 +361,7 @@ export const PhonePreviewApp: React.FC<{
 
             <div className="section-header">
               <div className="section-title">
-                {authModeSignIn ? 'Sign In Once' : 'Create Account'}
+                {authModeSignIn ? 'Sign In' : 'Create Account'}
               </div>
               <button
                 type="button"
@@ -448,51 +377,24 @@ export const PhonePreviewApp: React.FC<{
 
             <p className="row-sub">
               {authModeSignIn
-                ? 'Sign in once on this Android phone — it stays signed in.'
-                : 'Sign up once with Name, Phone Number, Email, and Password. This phone stays signed in and shows up under your name on the Admin iPhone web app.'}
+                ? 'Enter your name and password. Stays signed in.'
+                : 'Enter your name and password once. Stays signed in.'}
             </p>
 
             <form className="login-form" onSubmit={handlePhoneAuthSubmit}>
-              {!authModeSignIn && (
-                <>
-                  <div className="field-group">
-                    <label className="field-label">Full Name</label>
-                    <input
-                      className="input"
-                      required
-                      placeholder="e.g. Alex Carter"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label className="field-label">Phone Number</label>
-                    <input
-                      className="input"
-                      type="tel"
-                      required
-                      placeholder="+1 555-123-4567"
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                    />
-                  </div>
-                </>
-              )}
-
               <div className="field-group">
-                <label className="field-label">Email</label>
+                <label className="field-label">Name</label>
                 <input
                   className="input"
-                  type="email"
                   required
-                  placeholder="name@email.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Your name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
                 />
               </div>
 
               <div className="field-group">
-                <label className="field-label">Password (min 8 characters)</label>
+                <label className="field-label">Password</label>
                 <input
                   className="input"
                   type="password"
@@ -506,34 +408,13 @@ export const PhonePreviewApp: React.FC<{
               {authError && <div className="notice">{authError}</div>}
 
               <button type="submit" className="btn btn-primary">
-                {authModeSignIn ? 'Sign In & Stay Signed In' : 'Create Account & Activate'}
+                {authModeSignIn ? 'Sign In' : 'Create Account'}
               </button>
             </form>
-
-            {/* Quick switcher to preview any existing person's phone */}
-            <div className="section" style={{ gap: 8, marginTop: 8 }}>
-              <div className="section-title">Or Preview Existing Phone</div>
-              <div className="btn-row">
-                {state.people.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="btn btn-small"
-                    onClick={() => {
-                      setSavedPhoneSessionPersonId(p.id);
-                      setSignedInPersonId(p.id);
-                      setScreen('home');
-                    }}
-                  >
-                    {p.name}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         )}
 
-        {/* SCREEN 1: Filtered Phone Home / Installed Apps */}
+        {/* SCREEN 1: Installed Apps + Browser Whitelist */}
         {screen === 'home' && currentPerson && (
           <div
             style={{
@@ -545,12 +426,7 @@ export const PhonePreviewApp: React.FC<{
             }}
           >
             <div className="section-header">
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 600 }}>{currentPerson.name}</div>
-                <div className="row-sub" style={{ fontSize: 12 }}>
-                  Signed in permanently · {currentPerson.apps.length} apps
-                </div>
-              </div>
+              <div style={{ fontSize: 18, fontWeight: 600 }}>{currentPerson.name}</div>
               <button type="button" className="btn btn-small" onClick={simulateInstallNewApp}>
                 + Install App
               </button>
@@ -569,10 +445,7 @@ export const PhonePreviewApp: React.FC<{
                     onClick={() => handleTapPhoneApp(app)}
                   >
                     <div className="row-main">
-                      <div className="row-info">
-                        <div className="row-title">{app.appName}</div>
-                        <div className="row-sub">{app.category}</div>
-                      </div>
+                      <div className="row-title">{app.appName}</div>
                       <span
                         className="mono"
                         style={{
@@ -590,9 +463,8 @@ export const PhonePreviewApp: React.FC<{
               })}
             </div>
 
-            {/* Live Browser Whitelist Tester */}
             <div className="section" style={{ gap: 10 }}>
-              <div className="section-title">Test Browser Whitelist</div>
+              <div className="section-title">Browser</div>
               <form
                 style={{ display: 'flex', gap: 8 }}
                 onSubmit={(e) => {
@@ -603,7 +475,7 @@ export const PhonePreviewApp: React.FC<{
                 <input
                   className="input"
                   style={{ padding: '9px 12px', fontSize: 14 }}
-                  placeholder="Enter a site (e.g. wikipedia.org)"
+                  placeholder="Enter a website..."
                   value={browserInput}
                   onChange={(e) => setBrowserInput(e.target.value)}
                 />
@@ -612,45 +484,6 @@ export const PhonePreviewApp: React.FC<{
                 </button>
               </form>
               {browserResult && <div className="notice">{browserResult}</div>}
-              <div className="btn-row">
-                {['wikipedia.org', 'khanacademy.org', 'reddit.com', 'youtube.com'].map((site) => (
-                  <button
-                    key={site}
-                    type="button"
-                    className="btn btn-small"
-                    onClick={() => {
-                      setBrowserInput(site);
-                      testBrowserUrl(site);
-                    }}
-                  >
-                    {site}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="section" style={{ gap: 10 }}>
-              <div className="section-title">Test Anti-Bypass</div>
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() =>
-                    triggerAntiBypassTest('Protected Setting', 'Opened Private DNS settings')
-                  }
-                >
-                  Open Private DNS
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() =>
-                    triggerAntiBypassTest('Protected Setting', 'Blocked Uninstall for Phone Control')
-                  }
-                >
-                  Try Uninstall
-                </button>
-              </div>
             </div>
           </div>
         )}
@@ -667,22 +500,18 @@ export const PhonePreviewApp: React.FC<{
               gap: 14,
             }}
           >
-            <div className="section-title">App Opened</div>
             <h1 style={{ fontSize: 28, fontWeight: 600 }}>{openedApp.appName}</h1>
             <p className="row-sub">
               {evaluateDemoApp(currentPerson.id, openedApp, state.grants, nowMs).badge}
             </p>
-            <p className="row-sub mono" style={{ fontSize: 12 }}>
-              {openedApp.packageName}
-            </p>
             <div style={{ height: 18 }} />
             <button type="button" className="btn" onClick={() => setScreen('home')}>
-              Back to Phone Apps
+              Back
             </button>
           </div>
         )}
 
-        {/* SCREEN 3: BlockedActivity.kt */}
+        {/* SCREEN 3: Blocked Screen */}
         {screen === 'blocked' && activeBlock && (
           <div
             style={{
@@ -693,14 +522,7 @@ export const PhonePreviewApp: React.FC<{
               justifyContent: 'center',
             }}
           >
-            <h1
-              style={{
-                fontSize: 28,
-                fontWeight: 600,
-                letterSpacing: '-0.02em',
-                marginBottom: 10,
-              }}
-            >
+            <h1 style={{ fontSize: 28, fontWeight: 600, marginBottom: 10 }}>
               {activeBlock.reasonTitle}
             </h1>
             <div style={{ fontSize: 18, marginBottom: 8 }}>{activeBlock.appName}</div>
@@ -773,7 +595,7 @@ export const PhonePreviewApp: React.FC<{
                         id="phone-note"
                         className="input"
                         maxLength={200}
-                        placeholder="Reason for request..."
+                        placeholder="Note..."
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
                       />
@@ -806,7 +628,7 @@ export const PhonePreviewApp: React.FC<{
           </div>
         )}
 
-        {/* SCREEN 4: Setup Status (No Sign Out button on phone) */}
+        {/* SCREEN 4: Setup Checklist */}
         {screen === 'setup' && currentPerson && (
           <div
             style={{
@@ -814,28 +636,23 @@ export const PhonePreviewApp: React.FC<{
               padding: 22,
               display: 'flex',
               flexDirection: 'column',
-              gap: 22,
+              gap: 20,
             }}
           >
             <div className="card">
-              <div className="section-title">Protection Active</div>
+              <div className="section-title">Active</div>
               <div style={{ fontSize: 18, fontWeight: 500 }}>{currentPerson.name}</div>
-              <div className="row-sub mono" style={{ fontSize: 12 }}>
-                {currentPerson.phoneNumber} · {currentPerson.email}
-              </div>
-              <p className="row-sub">
-                Signed in permanently. All {currentPerson.apps.length} apps synced to Admin.
-              </p>
+              <p className="row-sub">Signed in permanently.</p>
             </div>
 
             <div className="section" style={{ gap: 10 }}>
-              <div className="section-title">Required Permissions</div>
+              <div className="section-title">Permissions</div>
               {[
-                { key: 'accessibility' as const, title: 'Accessibility Service', sub: 'App & anti-bypass lock' },
-                { key: 'usageAccess' as const, title: 'Usage Access', sub: 'Daily app timer tracking' },
-                { key: 'overlay' as const, title: 'Display Over Apps', sub: 'Blocked screen overlay' },
-                { key: 'vpn' as const, title: 'Local VPN Filter', sub: 'Website whitelist & word filter' },
-                { key: 'battery' as const, title: 'Unrestricted Battery', sub: '5-minute silent check-ins' },
+                { key: 'accessibility' as const, title: 'Accessibility' },
+                { key: 'usageAccess' as const, title: 'Usage Access' },
+                { key: 'overlay' as const, title: 'Display Over Apps' },
+                { key: 'vpn' as const, title: 'Local VPN Filter' },
+                { key: 'battery' as const, title: 'Unrestricted Battery' },
               ].map((item) => {
                 const on = perms[item.key];
                 return (
@@ -852,12 +669,7 @@ export const PhonePreviewApp: React.FC<{
                       cursor: 'pointer',
                     }}
                   >
-                    <div>
-                      <div style={{ fontSize: 15, fontWeight: 500 }}>{item.title}</div>
-                      <div className="row-sub" style={{ fontSize: 12 }}>
-                        {item.sub}
-                      </div>
-                    </div>
+                    <span style={{ fontSize: 15 }}>{item.title}</span>
                     <span
                       style={{
                         fontSize: 12,
@@ -870,44 +682,6 @@ export const PhonePreviewApp: React.FC<{
                   </div>
                 );
               })}
-            </div>
-
-            <div className="card" style={{ gap: 12 }}>
-              <div className="section-title">Optional — Device Owner Lock (ADB)</div>
-              {!deviceOwner && (
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 11,
-                    background: 'var(--bg)',
-                    border: '1px solid var(--border)',
-                    padding: 10,
-                    wordBreak: 'break-all',
-                  }}
-                >
-                  {adbCmd}
-                </div>
-              )}
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(adbCmd).catch(() => {});
-                    setCopiedAdb(true);
-                    window.setTimeout(() => setCopiedAdb(false), 2000);
-                  }}
-                >
-                  {copiedAdb ? 'Copied' : 'Copy ADB Command'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => setDeviceOwner((v) => !v)}
-                >
-                  {deviceOwner ? 'Active (Simulate Off)' : 'Simulate Active'}
-                </button>
-              </div>
             </div>
           </div>
         )}

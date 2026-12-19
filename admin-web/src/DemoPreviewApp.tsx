@@ -300,7 +300,7 @@ export const DemoPreviewApp: React.FC<{
         </div>
         <div className="top-bar-actions">
           <a href="/?phone=1" className="text-btn" style={{ textDecoration: 'none' }}>
-            Phone Signup
+            Phone
           </a>
           <button type="button" className="text-btn" onClick={onToggleTheme}>
             {theme === 'dark' ? 'Light' : 'Dark'}
@@ -386,10 +386,7 @@ export const DemoPreviewApp: React.FC<{
                           <div className="row-info">
                             <div className="row-title">{person.name}</div>
                             <div className="row-sub">
-                              {person.category} · {person.phoneNumber}
-                            </div>
-                            <div className="row-sub mono" style={{ fontSize: 12 }}>
-                              {person.email} · {blockedCount} locked
+                              {person.category} · {blockedCount} locked
                               {newCount > 0 ? ` · ${newCount} new` : ''}
                               {reqCount > 0 ? ` · ${reqCount} req` : ''}
                             </div>
@@ -412,7 +409,7 @@ export const DemoPreviewApp: React.FC<{
                   <div className="card" style={{ gap: 12, padding: 16 }}>
                     <div className="section-header">
                       <div style={{ fontWeight: 600 }}>{activePerson.name}</div>
-                      <span className="row-sub mono">{activePerson.phoneNumber}</span>
+                      <span className="row-sub">{activePerson.category}</span>
                     </div>
                     <div className="field-label">Category</div>
                     <div className="btn-row">

@@ -1,45 +1,69 @@
-# Push to GitHub & Build Android APK Automatically
+# GitHub Setup Guide — Android APK + Apple iPhone Web App
 
-This folder is ready to push straight to a GitHub repository. GitHub Actions will automatically compile the Kotlin Android app into an installable `.apk` file — no Android Studio required.
+This project is split cleanly into two parts:
+1. **Android Phone (Filtered Device)** — Built automatically into an `.apk` by GitHub Actions (no Android Studio needed).
+2. **Apple iPhone (Admin Control Panel)** — Hosted as a Web App (Netlify) that you add to your iPhone Home Screen.
 
-## 1. Push This Folder to GitHub
+---
 
-Create a new **Private** repository on GitHub (e.g., `phone-control-system`), then run:
+## PART 1: Android APK (GitHub Actions)
+
+### 1. Push the Android Repo to GitHub
+Create a **Private** repository on GitHub (e.g. `phone-control-android`), then run:
 
 ```bash
 cd /Users/ari/.gemini/antigravity/scratch/phone-control-system
-git init
-git add .
-git commit -m "Initial Phone Control System"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/phone-control-system.git
+git remote remove origin 2>/dev/null || true
+git remote add origin https://github.com/YOUR_USERNAME/phone-control-android.git
 git push -u origin main
 ```
 
-## 2. Add Your 2 GitHub Repository Secrets
-
-In your GitHub repo, go to **Settings → Secrets and variables → Actions → New repository secret**:
+### 2. Add Your 2 Firebase Secrets in GitHub
+In your GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**:
 
 1. **`GOOGLE_SERVICES_JSON_BASE64`**
    - Download `google-services.json` from Firebase Console (*Project Settings → Your Android app `com.phonecontrol.guard`*).
-   - Encode it to base64 on your Mac:
+   - Encode it on your Mac:
      ```bash
      base64 -i ~/Downloads/google-services.json | pbcopy
      ```
-   - Paste the result as the secret value.
+   - Paste into the secret value.
 2. **`FUNCTIONS_BASE_URL`**
    - Value: `https://us-central1-YOUR_FIREBASE_PROJECT_ID.cloudfunctions.net`
 
-## 3. Download Your Built APK from GitHub
-
+### 3. Build & Download the APK
 1. Open the **Actions** tab in your GitHub repo.
-2. Click **Build Android APK → Run workflow** (or wait for your push to finish).
-3. Download the **`phone-control-android-apk`** artifact and unzip `app-debug.apk`.
-4. Transfer `app-debug.apk` to each Android phone and install it (or install via `adb install app-debug.apk`).
-5. On the Android phone, open **Phone Control**, enter **Full Name, Phone Number, Email, and Password**, tap **Create Account**, and enable the 5 permissions. The user stays permanently signed in on that phone and immediately appears under their name on your iPhone Admin Web App!
+2. Click **Build Android APK → Run workflow**.
+3. Download **`phone-control-android-apk`** and unzip `app-debug.apk`.
+4. Install `app-debug.apk` on each Android phone.
+5. Open **Phone Control**, enter **Name + Password** once, tap **Create Account**, and turn on the permissions. They stay signed in permanently and appear under their Name on your iPhone.
 
-## 4. Add Admin Web App to Your iPhone Home Screen
+*(Optional ADB Device Owner lock to block uninstall, Safe Mode, and factory reset — run with zero accounts signed in on the Android phone:)*
+```bash
+adb shell dpm set-device-owner com.phonecontrol.guard/.admin.ControlDeviceAdminReceiver
+```
 
-1. Open your Netlify site (`https://phone-control-admin.netlify.app`) in **Safari** on your iPhone.
-2. Tap the **Share** button → **Add to Home Screen**.
-3. Sign in once — your iPhone stays signed in so you can open it anytime to see all people categorized by group, approve/deny requests, and lock/timeout apps.
+---
+
+## PART 2: Apple iPhone Web App (Netlify / GitHub)
+
+### Option A — Use Your Live Netlify Link Right Now
+1. Open **https://phone-control-admin.netlify.app** in **Safari** on your iPhone.
+2. Tap **Share → Add to Home Screen**.
+3. Open it from your iPhone Home Screen to see all people by Name & Category, approve/deny requests, and block/timeout apps.
+
+### Option B — Push the Standalone iPhone Web App to Its Own GitHub Repo
+If you want a separate GitHub repo connected to Netlify auto-deploys:
+
+```bash
+unzip /Users/ari/.gemini/antigravity/scratch/phone-control-iphone-webapp.zip -d ~/phone-control-iphone-webapp
+cd ~/phone-control-iphone-webapp
+git init
+git branch -M main
+git add .
+git commit -m "Phone Control iPhone Web App"
+git remote add origin https://github.com/YOUR_USERNAME/phone-control-iphone-webapp.git
+git push -u origin main
+```
+
+Then in Netlify (**Add new site → Import an existing project → GitHub**), select `phone-control-iphone-webapp` (build command `npm run build`, publish directory `dist`, already set in `netlify.toml`) and add your `VITE_FIREBASE_*` environment variables when you connect Firebase.

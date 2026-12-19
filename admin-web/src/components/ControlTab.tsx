@@ -65,10 +65,6 @@ export const ControlTab: React.FC<ControlTabProps> = ({
   const [wordsText, setWordsText] = useState('');
   const [savingFilter, setSavingFilter] = useState(false);
 
-  const [pairingCode, setPairingCode] = useState<string | null>(null);
-  const [pairingBusy, setPairingBusy] = useState(false);
-  const [newDeviceName, setNewDeviceName] = useState('Main Phone');
-
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(id);
@@ -106,33 +102,6 @@ export const ControlTab: React.FC<ControlTabProps> = ({
       )
       .sort((a, b) => a.appName.localeCompare(b.appName));
   }, [apps, search, appFilter, nowMs]);
-
-  async function generatePairingCode() {
-    setPairingBusy(true);
-    try {
-      const code = String(Math.floor(100000 + Math.random() * 900000));
-      const deviceId =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : `dev-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-
-      await setDoc(doc(db, 'pairingCodes', code), {
-        code,
-        adminUid,
-        deviceId,
-        deviceName: newDeviceName.trim() || 'Controlled Phone',
-        used: false,
-        expiresAt: Timestamp.fromMillis(Date.now() + 15 * 60 * 1000),
-        createdAt: serverTimestamp(),
-      });
-      setPairingCode(code);
-      onNotify('Pairing code ready (valid for 15 minutes).');
-    } catch {
-      onNotify('Failed to generate pairing code.');
-    } finally {
-      setPairingBusy(false);
-    }
-  }
 
   async function updateApp(packageName: string, patch: Partial<AppPolicyDoc>) {
     if (!device) return;
@@ -253,20 +222,10 @@ export const ControlTab: React.FC<ControlTabProps> = ({
 
   return (
     <>
-      {/* Categorized People / Filtered Phones Roster */}
+      {/* Categorized People Roster */}
       <section className="section">
         <div className="section-header">
-          <h2 className="section-title">People & Phones ({devices.length})</h2>
-          {!pairingCode && (
-            <button
-              type="button"
-              className="text-btn"
-              disabled={pairingBusy}
-              onClick={generatePairingCode}
-            >
-              Pair Code
-            </button>
-          )}
+          <h2 className="section-title">People ({devices.length})</h2>
         </div>
 
         {devices.length > 0 && (
@@ -302,11 +261,7 @@ export const ControlTab: React.FC<ControlTabProps> = ({
                     <div className="row-main">
                       <div className="row-info">
                         <div className="row-title">{displayName}</div>
-                        <div className="row-sub">
-                          {d.category || 'Unassigned'}
-                          {d.ownerPhone ? ` · ${d.ownerPhone}` : ''}
-                          {d.ownerEmail ? ` · ${d.ownerEmail}` : ''}
-                        </div>
+                        <div className="row-sub">{d.category || 'Unassigned'}</div>
                       </div>
                       <span className="row-sub mono">
                         {d.status === 'online' ? `${d.batteryLevel}%` : d.status}
@@ -362,44 +317,11 @@ export const ControlTab: React.FC<ControlTabProps> = ({
           </div>
         )}
 
-        {!device && !pairingCode && (
+        {!device && (
           <div className="card">
             <p className="row-sub">
-              No phones signed up yet. Install the Android APK on a phone and create an account with Name, Phone Number, Email, and Password — or generate a 6-digit pairing code.
+              No phones signed up yet. Install the Android APK on a phone and create an account with Name and Password.
             </p>
-            <div className="field-group">
-              <label className="field-label" htmlFor="device-name">
-                Phone Name
-              </label>
-              <input
-                id="device-name"
-                className="input"
-                value={newDeviceName}
-                onChange={(e) => setNewDeviceName(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={pairingBusy}
-              onClick={generatePairingCode}
-            >
-              {pairingBusy ? 'Creating...' : 'Generate 6-Digit Pairing Code'}
-            </button>
-          </div>
-        )}
-
-        {pairingCode && (
-          <div className="card">
-            <div className="row-sub">Enter this code on the Android phone (expires in 15 min):</div>
-            <div className="pairing-code">{pairingCode}</div>
-            <button
-              type="button"
-              className="btn btn-small"
-              onClick={() => setPairingCode(null)}
-            >
-              Close
-            </button>
           </div>
         )}
       </section>
