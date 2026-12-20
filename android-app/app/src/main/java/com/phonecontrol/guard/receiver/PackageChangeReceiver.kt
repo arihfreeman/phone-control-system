@@ -11,7 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Auto-locks every newly installed app immediately before the user can launch it.
+ * Syncs newly installed user apps into the app list and auto-groups without blocking on install.
  */
 class PackageChangeReceiver : BroadcastReceiver() {
 
@@ -21,7 +21,7 @@ class PackageChangeReceiver : BroadcastReceiver() {
         if (pkg == context.packageName) return
 
         val app = PhoneControlApp.instance
-        if (!app.prefs.isPaired) return
+        if (!app.prefs.isSignedIn) return
 
         if (action == Intent.ACTION_PACKAGE_ADDED &&
             !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)

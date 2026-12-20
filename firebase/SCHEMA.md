@@ -1,144 +1,106 @@
-# Backend Schema (Cloud Firestore)
+# Backend Schema (Cloud Firestore — Project: `phone-control-system`)
 
-This document defines the complete Firestore schema for the Phone Control System.
-
-## Authentication & Roles
-
-1. **Admin User**:
-   - Signed in via Firebase Authentication **Email & Password only** (no self-registration, no password reset UI on the phone).
-   - Assigned custom claim `{ role: "admin" }` via `functions/scripts/setup-admin.ts`.
-   - Profile & notification settings stored in `admins/{adminUid}`.
-
-2. **Controlled Android Device (Filtered User Account)**:
-   - On first launch on the Android phone, the user signs up with **Name and Password only** (via `registerFilteredUser` Cloud Function) and **stays signed in persistently** via Firebase Auth.
-   - The Cloud Function maps their Name to an internal auth identifier (`<slug>@phonecontrol.local`), assigns custom claims `{ role: "device", deviceId: "<deviceId>" }`, and links the phone to the Admin dashboard.
-   - The phone **never** possesses admin credentials and is strictly limited by `firestore.rules`.
+## Roles (Firebase Auth Custom Claims)
+- **Admin**: `{ role: "admin" }` (iPhone Web Dashboard — Email & Password).
+- **Device**: `{ role: "device", deviceId: "<deviceId>" }` (Android Phone — Name & Password).
 
 ---
 
 ## Collections
 
 ### 1. `admins/{adminUid}`
-Admin notification preferences and Web Push FCM tokens.
 - `email`: `string`
-- `alertEmail`: `string | null` (optional email address for alerts)
+- `alertEmail`: `string | null`
 - `emailAlertsEnabled`: `boolean`
-- `fcmTokens`: `string[]` (Web Push registration tokens from admin browsers/phones)
+- `fcmTokens`: `string[]` (<= 20)
 - `updatedAt`: `timestamp`
 
 ### 2. `pairingCodes/{code}`
-Short-lived 6-digit pairing codes created by an admin (Admin-only write; Cloud Function reads/consumes via Admin SDK).
+Short-lived 6-digit pairing codes (can be generated on Android during signup/sign-in OR by Admin on the web dashboard).
 - `code`: `string` (6 digits)
-- `adminUid`: `string`
-- `deviceName`: `string` (e.g., `"Main Phone"`)
-- `deviceId`: `string` (pre-allocated UUID)
+- `deviceId`: `string | null` (set when Android generates a code waiting to be claimed by Admin)
+- `ownerName`: `string | null`
+- `adminUid`: `string | null` (set when Admin generates a code waiting to be claimed by Android)
+- `deviceName`: `string`
 - `used`: `boolean`
-- `expiresAt`: `timestamp` (15 minutes from creation)
+- `expiresAt`: `timestamp`
 - `createdAt`: `timestamp`
 
 ### 3. `devices/{deviceId}`
-Root document for a controlled Android phone.
 - `deviceId`: `string`
-- `name`: `string` (person's display name)
-- `ownerUid`: `string` (filtered user's Firebase Auth UID)
-- `ownerName`: `string` (person's name provided at phone signup)
-- `category`: `string` (admin-assigned group, e.g. `"Family"`, `"Students"`, `"Team"`, `"Unassigned"`)
-- `adminUid`: `string`
+- `name`: `string`
+- `ownerUid`: `string`
+- `ownerName`: `string`
+- `category`: `string` (`"Family"`, `"Students"`, `"Team"`, `"Unassigned"`, or custom)
+- `adminUid`: `string | null` (set once paired to an admin)
+- `paired`: `boolean` (`false` until paired with web dashboard; blocking stays OFF while `false`)
+- `pairingCode`: `string | null` (active 6-digit code shown on Android while unpaired)
 - `pairedAt`: `timestamp`
 - `status`: `"online" | "offline" | "unregistered"`
 - `lastPingAt`: `timestamp`
 - `lastServerTimeSyncAt`: `timestamp`
-- `consecutiveMissedPings`: `number` (reset to `0` on every health ping)
-- `offlineAlertSent`: `boolean` (prevents repeated alerts during one outage; reset when ping resumes)
+- `consecutiveMissedPings`: `number`
+- `offlineAlertSent`: `boolean`
 - `unregisteredAlertSent`: `boolean`
 - `fcmToken`: `string | null`
 - `batteryLevel`: `number` (`0..100`)
 - `isCharging`: `boolean`
 - `deviceOwnerActive`: `boolean`
 - `appVersion`: `string`
-- `permissions`:
-  - `accessibility`: `boolean`
-  - `usageAccess`: `boolean`
-  - `vpn`: `boolean`
-  - `overlay`: `boolean`
-- **Admin-controlled global rules** (nested in `rules` or separate `config/rules` doc — stored in `devices/{deviceId}/config/rules` so device cannot overwrite rules while updating `devices/{deviceId}` heartbeat!):
+- `permissions`: `{ accessibility: bool, usageAccess: bool, vpn: bool, overlay: bool }`
 
 ### 4. `devices/{deviceId}/config/rules`
-Admin-only writable configuration synced in real time to the Android phone and persisted offline in Room DB.
-- `allowedDomains`: `string[]` (strict whitelist of lowercase hostnames allowed in the browser, e.g. `["wikipedia.org", "khanacademy.org"]`; all other websites are blocked)
-- `blockedWords`: `string[]` (lowercase words/phrases blocked in browser URLs and searches even on allowed sites)
-- `blockAdultSites`: `boolean` (uses Cloudflare Family DNS `1.1.1.3` for allowed domains)
-- `blockPlayStore`: `boolean` (default `true`)
-- `blockApkInstalls`: `boolean` (default `true`)
-- `autoLockNewApps`: `boolean` (default `true`)
-- `alwaysAllowedPackages`: `string[]` (admin-picked safe packages; Dialer & 911 are hardcoded always-allowed on device too)
+Admin-only writable rules; device read-only.
+- `allowedDomains`: `string[]` (strict browser whitelist)
+- `blockedWords`: `string[]`
+- `blockAdultSites`: `boolean`
+- `blockPlayStore`: `boolean`
+- `blockApkInstalls`: `boolean`
+- `autoLockNewApps`: `boolean`
+- `alwaysAllowedPackages`: `string[]`
 - `updatedAt`: `timestamp`
-- `updatedBy`: `string` (`adminUid`)
+- `updatedBy`: `string`
 
 ### 5. `devices/{deviceId}/apps/{packageName}`
-One document per installed user-launchable app on the phone.
-- **Device-synced fields** (phone may create on new install or update `appName`, `versionName`, `installedAt`, `usedTodayMinutes`, `usageDateKey`, `lastSeenAt`):
-  - `packageName`: `string`
-  - `appName`: `string`
-  - `versionName`: `string`
-  - `isSystemApp`: `boolean`
-  - `isAlwaysAllowedSystem`: `boolean` (e.g., dialer/emergency)
-  - `installedAt`: `timestamp`
-  - `lastSeenAt`: `timestamp`
-  - `usedTodayMinutes`: `number`
-  - `usageDateKey`: `string` (`YYYY-MM-DD` in server UTC/configured timezone)
-- **Admin-controlled policy fields** (device may ONLY initialize `isNewPending: true, blocked: true` on first creation; device can NEVER modify policy fields after creation):
-  - `isNewPending`: `boolean` (`true` for newly installed apps until admin allows or configures)
-  - `blocked`: `boolean` (instant block)
-  - `timeoutUntil`: `timestamp | null` (temporary lock until this server timestamp; `null` when not timed out)
-  - `alwaysAllowed`: `boolean` (admin-picked safe app)
-  - `dailyLimitMinutes`: `number` (`0` = no daily limit)
-  - `scheduleEnabled`: `boolean`
-  - `blockedStartHour`: `number` (`0..23`)
-  - `blockedStartMinute`: `number` (`0..59`)
-  - `blockedEndHour`: `number` (`0..23`)
-  - `blockedEndMinute`: `number` (`0..59`)
-  - `updatedAt`: `timestamp`
-
-### 6. `devices/{deviceId}/grants/{packageName}`
-Active temporary unlock grants created by admin/Cloud Function when a minute request or Day Pass is approved. Admin-only write, device read-only.
+User-installed apps synced from the Android phone (system apps & critical system packages are hidden and always whitelisted).
 - `packageName`: `string`
 - `appName`: `string`
-- `grantType`: `"minutes" | "day_pass"`
-- `minutesGranted`: `number` (`5 | 15 | 30 | 60 | 0` for day pass)
-- `grantedAt`: `timestamp`
-- `expiresAt`: `timestamp` (authoritative server timestamp; Day Pass = end of day)
-- `requestId`: `string`
-- `revoked`: `boolean`
+- `versionName`: `string`
+- `category`: `string` (`"Social" | "Video" | "Games" | "Browsers" | "Other"`)
+- `isSystemApp`: `boolean`
+- `isAlwaysAllowedSystem`: `boolean`
+- `installedAt`: `timestamp`
+- `lastSeenAt`: `timestamp`
+- `usedTodayMinutes`: `number`
+- `usageDateKey`: `string` (`YYYY-MM-DD`)
+- `isNewPending`: `boolean` (`false` on initial install — no apps blocked on install)
+- `blocked`: `boolean` (`false` on initial install)
+- `timeoutUntil`: `timestamp | null` (admin timeout)
+- `selfLockUntil`: `timestamp | null` (Android user self-lock; device may set/extend ONLY, NEVER shorten or clear — only Admin can unlock early or change timer)
+- `alwaysAllowed`: `boolean`
+- `dailyLimitMinutes`: `number`
+- `scheduleEnabled`: `boolean`
+- `blockedStartHour`: `number`
+- `blockedStartMinute`: `number`
+- `blockedEndHour`: `number`
+- `blockedEndMinute`: `number`
+- `updatedAt`: `timestamp`
 
-### 7. `devices/{deviceId}/requests/{requestId}`
-Minute and Day Pass requests submitted from the phone's blocked screen.
-- `requestId`: `string`
-- `packageName`: `string`
-- `appName`: `string`
-- `requestType`: `"minutes" | "day_pass"`
-- `requestedMinutes`: `number` (`5 | 15 | 30 | 60 | 0`)
-- `note`: `string` (max 200 chars)
-- `status`: `"pending" | "approved" | "denied" | "expired"`
-- `createdAt`: `timestamp` (must be `request.time`)
-- `resolvedAt`: `timestamp | null`
-- `resolvedBy`: `string | null`
-- `expiresAt`: `timestamp | null` (set when approved)
+### 6. `devices/{deviceId}/groups/{groupId}`
+Auto-groups (`Social`, `Video`, `Games`, `Browsers`, `Other`) and user-created custom App Groups (e.g., `Distractions`, `Focus Mode`).
+- `groupId`: `string`
+- `name`: `string` (1..60 chars)
+- `isAutoGroup`: `boolean`
+- `packages`: `string[]` (<= 200 user-installed package names)
+- `lockedUntil`: `timestamp | null` (while `lockedUntil > request.time`, device CANNOT edit `name`, `packages`, delete the group, or shorten/clear `lockedUntil`; only timer expiry or Admin can unlock early)
+- `lockedBy`: `"self" | "admin" | null`
+- `updatedAt`: `timestamp`
 
-### 8. `devices/{deviceId}/events/{eventId}`
-Append-only audit log of tamper attempts, lost permissions, offline gaps, and FCM unregistered events.
-- `eventId`: `string`
-- `type`:
-  - `"uninstall_attempt"`
-  - `"force_stop_attempt"`
-  - `"settings_blocked"` (Accessibility, Date & Time, Developer Options, Private DNS, VPN, Guest/Work/Secure Folder, APK Install, Play Store)
-  - `"permission_lost"`
-  - `"clock_tamper"`
-  - `"offline_gap"`
-  - `"app_unregistered"`
-  - `"new_app_installed"`
-- `detail`: `string` (plain human-readable summary, e.g. `"Opened Accessibility settings"`)
-- `packageName`: `string | null`
-- `severity`: `"info" | "warning" | "critical"`
-- `createdAt`: `timestamp`
-- `alertSent`: `boolean`
+### 7. `devices/{deviceId}/grants/{packageName}`
+Admin-only temporary unlock grants; device read-only.
+
+### 8. `devices/{deviceId}/requests/{requestId}`
+Device read/create only; Admin read/update/delete.
+
+### 9. `devices/{deviceId}/events/{eventId}`
+Append-only device tamper/audit log (device create-only; Admin read/delete).

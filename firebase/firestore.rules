@@ -22,15 +22,16 @@ rules_version = '2';
 // Document ID: 6-digit numeric string (^[0-9]{6}$)
 // Fields:
 //   - code: string (required, == document ID, 6 digits, immutable)
-//   - adminUid: string (required, == request.auth.uid, immutable)
+//   - adminUid: string | null (required, == request.auth.uid on Admin create, immutable)
 //   - deviceName: string (required, 1..80 chars)
-//   - deviceId: string (required, 8..128 chars, ^[a-zA-Z0-9_-]+$)
+//   - deviceId: string | null (required, 8..128 chars ^[a-zA-Z0-9_-]+$ on Admin create)
+//   - ownerName: string | null (optional, <= 100 chars)
 //   - used: bool (required, false on create)
 //   - expiresAt: timestamp (required, > request.time && <= request.time + 1h)
 //   - createdAt: timestamp (required, == request.time)
 //
 // Collection: devices/{deviceId}
-// Document ID: pre-allocated device UUID (created by registerFilteredUser or pairDevice Cloud Function)
+// Document ID: pre-allocated device UUID (created/paired via Cloud Functions / Admin SDK)
 // Fields:
 //   - deviceId: string (required, == document ID, immutable)
 //   - name: string (required, 1..120 chars)
@@ -39,8 +40,10 @@ rules_version = '2';
 //   - ownerPhone: string (optional, 0..32 chars)
 //   - ownerEmail: string (optional, '' or valid email <= 254 chars)
 //   - category: string (optional, 1..50 chars; admin-editable e.g. 'Family', 'Students', 'Team', 'Unassigned')
-//   - adminUid: string (required, 1..128 chars, immutable)
-//   - pairedAt: timestamp (required, immutable)
+//   - adminUid: string | null (required, null before pairing or 1..128 chars, immutable on client update)
+//   - paired: bool (optional, immutable on client update; set atomically by Cloud Function)
+//   - pairingCode: string | null (optional, null or <= 12 chars, immutable on client update)
+//   - pairedAt: timestamp | null (optional before pairing, immutable on client update)
 //   - status: string (required, 'online' | 'offline' | 'unregistered')
 //   - lastPingAt: timestamp (required; == request.time when updated by device)
 //   - lastServerTimeSyncAt: timestamp (required; == request.time when updated by device)
@@ -73,15 +76,17 @@ rules_version = '2';
 //   - packageName: string (required, == document ID, 1..200 chars, immutable)
 //   - appName: string (required, 1..120 chars)
 //   - versionName: string (required, 0..64 chars)
+//   - category: string (optional, <= 40 chars; e.g. 'Social' | 'Video' | 'Games' | 'Browsers' | 'Other')
 //   - isSystemApp: bool (required, immutable for device)
 //   - isAlwaysAllowedSystem: bool (required, immutable for device)
 //   - installedAt: timestamp (required, immutable)
 //   - lastSeenAt: timestamp (required; == request.time on device create/update)
 //   - usedTodayMinutes: int (required, 0..1440)
 //   - usageDateKey: string (required, YYYY-MM-DD)
-//   - isNewPending: bool (required; device-locked on create, immutable for device)
-//   - blocked: bool (required; device-locked on create, immutable for device)
-//   - timeoutUntil: timestamp | null (optional; null or omitted on device create, immutable for device; admin-controlled temporary lock)
+//   - isNewPending: bool (required; false on safe initial install or true+blocked for auto-lock, immutable for device)
+//   - blocked: bool (required; false on safe initial install or true+isNewPending for auto-lock, immutable for device)
+//   - timeoutUntil: timestamp | null (optional; null or omitted on device create, immutable for device; admin-controlled)
+//   - selfLockUntil: timestamp | null (optional; null or omitted on device create; device may set/extend ONLY, NEVER shorten or clear early; admin may freely modify/clear)
 //   - alwaysAllowed: bool (required; false on device create, immutable for device)
 //   - dailyLimitMinutes: int (required, 0..1440; 0 on device create, immutable for device)
 //   - scheduleEnabled: bool (required; false on device create, immutable for device)
@@ -89,7 +94,18 @@ rules_version = '2';
 //   - blockedStartMinute: int (required, 0..59, immutable for device)
 //   - blockedEndHour: int (required, 0..23, immutable for device)
 //   - blockedEndMinute: int (required, 0..59, immutable for device)
-//   - updatedAt: timestamp (required; == request.time on device create, immutable for device)
+//   - updatedAt: timestamp (required; == request.time when written by device)
+//
+// Collection: devices/{deviceId}/groups/{groupId}
+// Document ID: group ID (auto-groups & custom app groups)
+// Fields:
+//   - groupId: string (required, == document ID, 1..128 chars, immutable)
+//   - name: string (required, 1..60 chars; immutable for device while locked)
+//   - isAutoGroup: bool (required; immutable for device on update; cannot be deleted by device)
+//   - packages: list (required, max 200 items; immutable for device while locked)
+//   - lockedUntil: timestamp | null (required; while > request.time device can ONLY extend, never shorten/clear/edit/delete)
+//   - lockedBy: string | null (required, null | 'self' | 'admin')
+//   - updatedAt: timestamp (required; == request.time when written by device)
 //
 // Collection: devices/{deviceId}/grants/{packageName}
 // Document ID: Android packageName (admin read/write/delete, device read-only)
@@ -144,6 +160,16 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
     }
 
     // Strict RBAC derived exclusively from Firebase Auth custom claims
@@ -221,8 +247,14 @@ service cloud.firestore {
     }
 
     function isValidPairingCodeCreate(data, code) {
-      return hasOnlyAllowedFields(['code', 'adminUid', 'deviceName', 'deviceId', 'used', 'expiresAt', 'createdAt']) &&
-        hasRequiredFields(['code', 'adminUid', 'deviceName', 'deviceId', 'used', 'expiresAt', 'createdAt']) &&
+      return hasOnlyAllowedFields([
+          'code', 'adminUid', 'deviceName', 'deviceId', 'ownerName',
+          'used', 'expiresAt', 'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'code', 'adminUid', 'deviceName', 'deviceId',
+          'used', 'expiresAt', 'createdAt'
+        ]) &&
         data.code is string &&
         data.code == code &&
         data.code.matches('^[0-9]{6}$') &&
@@ -235,6 +267,7 @@ service cloud.firestore {
         data.deviceId.size() >= 8 &&
         data.deviceId.size() <= 128 &&
         data.deviceId.matches('^[a-zA-Z0-9_-]+$') &&
+        (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 100)) &&
         data.used == false &&
         data.createdAt is timestamp &&
         data.createdAt == request.time &&
@@ -246,14 +279,14 @@ service cloud.firestore {
     function isValidDevice(data, deviceId) {
       return hasOnlyAllowedFields([
           'deviceId', 'name', 'ownerUid', 'ownerName', 'ownerPhone',
-          'ownerEmail', 'category', 'adminUid', 'pairedAt', 'status',
-          'lastPingAt', 'lastServerTimeSyncAt', 'consecutiveMissedPings',
-          'offlineAlertSent', 'unregisteredAlertSent', 'fcmToken',
-          'batteryLevel', 'isCharging', 'deviceOwnerActive',
+          'ownerEmail', 'category', 'adminUid', 'paired', 'pairingCode',
+          'pairedAt', 'status', 'lastPingAt', 'lastServerTimeSyncAt',
+          'consecutiveMissedPings', 'offlineAlertSent', 'unregisteredAlertSent',
+          'fcmToken', 'batteryLevel', 'isCharging', 'deviceOwnerActive',
           'appVersion', 'permissions'
         ]) &&
         hasRequiredFields([
-          'deviceId', 'name', 'adminUid', 'pairedAt', 'status',
+          'deviceId', 'name', 'adminUid', 'status',
           'lastPingAt', 'lastServerTimeSyncAt', 'consecutiveMissedPings',
           'offlineAlertSent', 'unregisteredAlertSent', 'fcmToken',
           'batteryLevel', 'isCharging', 'deviceOwnerActive',
@@ -269,10 +302,10 @@ service cloud.firestore {
         (!('ownerPhone' in data) || (data.ownerPhone is string && data.ownerPhone.size() <= 32)) &&
         (!('ownerEmail' in data) || data.ownerEmail == '' || isValidEmail(data.ownerEmail)) &&
         (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 50)) &&
-        data.adminUid is string &&
-        data.adminUid.size() >= 1 &&
-        data.adminUid.size() <= 128 &&
-        data.pairedAt is timestamp &&
+        (data.adminUid == null || (data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128)) &&
+        (!('paired' in data) || data.paired is bool) &&
+        (!('pairingCode' in data) || data.pairingCode == null || (data.pairingCode is string && data.pairingCode.size() <= 12)) &&
+        (!('pairedAt' in data) || data.pairedAt == null || data.pairedAt is timestamp) &&
         data.status in ['online', 'offline', 'unregistered'] &&
         data.lastPingAt is timestamp &&
         data.lastServerTimeSyncAt is timestamp &&
@@ -330,10 +363,11 @@ service cloud.firestore {
 
     function isValidApp(data, packageName) {
       return hasOnlyAllowedFields([
-          'packageName', 'appName', 'versionName',
+          'packageName', 'appName', 'versionName', 'category',
           'isSystemApp', 'isAlwaysAllowedSystem', 'installedAt', 'lastSeenAt',
           'usedTodayMinutes', 'usageDateKey',
-          'isNewPending', 'blocked', 'timeoutUntil', 'alwaysAllowed', 'dailyLimitMinutes',
+          'isNewPending', 'blocked', 'timeoutUntil', 'selfLockUntil',
+          'alwaysAllowed', 'dailyLimitMinutes',
           'scheduleEnabled', 'blockedStartHour', 'blockedStartMinute',
           'blockedEndHour', 'blockedEndMinute', 'updatedAt'
         ]) &&
@@ -354,6 +388,7 @@ service cloud.firestore {
         data.appName.size() <= 120 &&
         data.versionName is string &&
         data.versionName.size() <= 64 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 40)) &&
         data.isSystemApp is bool &&
         data.isAlwaysAllowedSystem is bool &&
         data.installedAt is timestamp &&
@@ -366,6 +401,7 @@ service cloud.firestore {
         data.isNewPending is bool &&
         data.blocked is bool &&
         (!('timeoutUntil' in data) || data.timeoutUntil == null || data.timeoutUntil is timestamp) &&
+        (!('selfLockUntil' in data) || data.selfLockUntil == null || data.selfLockUntil is timestamp) &&
         data.alwaysAllowed is bool &&
         data.dailyLimitMinutes is int &&
         data.dailyLimitMinutes >= 0 &&
@@ -391,14 +427,15 @@ service cloud.firestore {
         data.lastSeenAt == request.time &&
         data.updatedAt == request.time &&
         (!('timeoutUntil' in data) || data.timeoutUntil == null) &&
+        (!('selfLockUntil' in data) || data.selfLockUntil == null) &&
         data.alwaysAllowed == false &&
         data.dailyLimitMinutes == 0 &&
         data.scheduleEnabled == false &&
+        (!data.isAlwaysAllowedSystem || data.isSystemApp == true) &&
         (
-          (data.isAlwaysAllowedSystem == true &&
-           data.isSystemApp == true &&
-           data.blocked == false &&
-           data.isNewPending == false) ||
+          // Safe initial sync: do not block apps on install
+          (data.blocked == false && data.isNewPending == false) ||
+          // Post-setup auto-lock of a newly installed non-system app
           (data.isAlwaysAllowedSystem == false &&
            data.isNewPending == true &&
            data.blocked == true)
@@ -407,12 +444,96 @@ service cloud.firestore {
 
     function isValidDeviceAppUpdate(packageName) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let hasSelfLockChange = changed.hasAny(['selfLockUntil']);
       return isValidApp(request.resource.data, packageName) &&
         changed.hasOnly([
-          'appName', 'versionName', 'lastSeenAt',
-          'usedTodayMinutes', 'usageDateKey'
+          'appName', 'versionName', 'category', 'lastSeenAt',
+          'usedTodayMinutes', 'usageDateKey', 'selfLockUntil', 'updatedAt'
         ]) &&
-        (!changed.hasAny(['lastSeenAt']) || request.resource.data.lastSeenAt == request.time);
+        (!changed.hasAny(['lastSeenAt']) || request.resource.data.lastSeenAt == request.time) &&
+        (!changed.hasAny(['updatedAt']) || request.resource.data.updatedAt == request.time) &&
+        (
+          !hasSelfLockChange ||
+          (
+            'selfLockUntil' in request.resource.data &&
+            request.resource.data.selfLockUntil is timestamp &&
+            request.resource.data.selfLockUntil > request.time &&
+            (
+              // Fresh self-lock when unlocked or previous self-lock already expired
+              !('selfLockUntil' in resource.data) ||
+              resource.data.selfLockUntil == null ||
+              resource.data.selfLockUntil <= request.time ||
+              // Extend an active self-lock ONLY — never shorten or clear early
+              request.resource.data.selfLockUntil >= resource.data.selfLockUntil
+            )
+          )
+        );
+    }
+
+    function isValidGroup(data, groupId) {
+      return hasOnlyAllowedFields([
+          'groupId', 'name', 'isAutoGroup', 'packages',
+          'lockedUntil', 'lockedBy', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'groupId', 'name', 'isAutoGroup', 'packages',
+          'lockedUntil', 'lockedBy', 'updatedAt'
+        ]) &&
+        data.groupId is string &&
+        data.groupId == groupId &&
+        data.groupId.size() >= 1 &&
+        data.groupId.size() <= 128 &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        data.isAutoGroup is bool &&
+        isValidList(data.packages, 200) &&
+        (data.lockedUntil == null || data.lockedUntil is timestamp) &&
+        (data.lockedBy == null || data.lockedBy in ['self', 'admin']) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceGroupCreate(data, groupId) {
+      return isValidGroup(data, groupId) &&
+        data.updatedAt == request.time &&
+        (
+          (data.lockedUntil == null && data.lockedBy == null) ||
+          (data.lockedUntil is timestamp &&
+           data.lockedUntil > request.time &&
+           data.lockedBy == 'self')
+        );
+    }
+
+    function isValidDeviceGroupUpdate(groupId) {
+      let data = request.resource.data;
+      let isCurrentlyLocked = 'lockedUntil' in resource.data &&
+        resource.data.lockedUntil != null &&
+        resource.data.lockedUntil > request.time;
+      return isValidGroup(data, groupId) &&
+        data.updatedAt == request.time &&
+        areImmutableFieldsUnchanged(['groupId', 'isAutoGroup']) &&
+        (
+          // Case A: Group is NOT currently locked (unlocked or timer expired)
+          (!isCurrentlyLocked &&
+            (
+              // Remain unlocked or clear an already-expired lock
+              (data.lockedUntil == null && data.lockedBy == null) ||
+              // Start a new self-lock
+              (data.lockedUntil is timestamp &&
+               data.lockedUntil > request.time &&
+               data.lockedBy == 'self') ||
+              // Leave an already-expired lock metadata untouched while editing name/packages
+              areImmutableFieldsUnchanged(['lockedUntil', 'lockedBy'])
+            )
+          ) ||
+          // Case B: Group IS currently locked — cannot edit name/packages or shorten/clear timer
+          (isCurrentlyLocked &&
+            areImmutableFieldsUnchanged(['groupId', 'name', 'isAutoGroup', 'packages']) &&
+            data.lockedUntil is timestamp &&
+            data.lockedUntil >= resource.data.lockedUntil &&
+            (data.lockedBy == resource.data.lockedBy || data.lockedBy == 'self')
+          )
+        );
     }
 
     function isValidGrant(data, packageName) {
@@ -548,12 +669,12 @@ service cloud.firestore {
     // 1. Admin profile & notification preferences (strictly owner-only PII protection)
     match /admins/{adminUid} {
       allow read: if isAdmin() && isOwner(adminUid);
-      allow create: if isAdmin() && isOwner(adminUid) && isValidAdminProfile(request.resource.data);
-      allow update: if isAdmin() && isOwner(adminUid) && isValidAdminProfile(request.resource.data);
+      allow create: if isAdmin() && isOwner(adminUid) && uidUnchanged() && isValidAdminProfile(request.resource.data);
+      allow update: if isAdmin() && isOwner(adminUid) && uidNotModified() && isValidAdminProfile(request.resource.data);
       allow delete: if false;
     }
 
-    // 2. Short-lived 6-digit device pairing codes (Admin-only; Cloud Function consumes via Admin SDK)
+    // 2. Short-lived 6-digit device pairing codes (Admin-only; Cloud Functions claim/consume via Admin SDK)
     match /pairingCodes/{code} {
       allow read: if isAdmin() && resource.data.adminUid == request.auth.uid;
       allow create: if isAdmin() &&
@@ -565,15 +686,19 @@ service cloud.firestore {
 
     // 3. Controlled Android devices
     match /devices/{deviceId} {
+      // Paired device can read its own doc to observe real-time paired: true updates;
+      // Admin can only read devices paired to them (claimPairingCode runs via Admin SDK).
       allow read: if (isAdmin() && resource.data.adminUid == request.auth.uid) ||
         isDevice(deviceId);
-      // Created exclusively by registerFilteredUser or pairDevice Cloud Function (Admin SDK)
+      // Created exclusively by Cloud Functions (Admin SDK)
       allow create: if false;
       allow update: if (
           isAdmin() &&
           resource.data.adminUid == request.auth.uid &&
           isValidDevice(request.resource.data, deviceId) &&
-          areImmutableFieldsUnchanged(['deviceId', 'adminUid', 'pairedAt', 'ownerUid'])
+          areImmutableFieldsUnchanged([
+            'deviceId', 'adminUid', 'paired', 'pairingCode', 'pairedAt', 'ownerUid'
+          ])
         ) || (
           isDevice(deviceId) &&
           isValidDeviceTelemetryUpdate(deviceId)
@@ -591,7 +716,7 @@ service cloud.firestore {
         allow delete: if isAdminOwnerOfDevice(deviceId);
       }
 
-      // 5. Installed apps & per-app policies
+      // 5. Installed apps & per-app policies (including anti-unlock Self-Lock enforcement)
       match /apps/{packageName} {
         allow read: if isAdminOwnerOfDevice(deviceId) ||
           (isDevice(deviceId) && deviceExists(deviceId));
@@ -615,7 +740,38 @@ service cloud.firestore {
         allow delete: if isAdminOwnerOfDevice(deviceId);
       }
 
-      // 6. Temporary unlock grants (Admin read/write/delete; Device read-only)
+      // 6. Auto-groups & custom App Groups (anti-unlock enforcement while lockedUntil > request.time)
+      match /groups/{groupId} {
+        allow read: if isAdminOwnerOfDevice(deviceId) ||
+          (isDevice(deviceId) && deviceExists(deviceId));
+        allow create: if (
+            isAdminOwnerOfDevice(deviceId) &&
+            isValidGroup(request.resource.data, groupId)
+          ) || (
+            isDevice(deviceId) &&
+            deviceExists(deviceId) &&
+            isValidDeviceGroupCreate(request.resource.data, groupId)
+          );
+        allow update: if (
+            isAdminOwnerOfDevice(deviceId) &&
+            isValidGroup(request.resource.data, groupId) &&
+            areImmutableFieldsUnchanged(['groupId'])
+          ) || (
+            isDevice(deviceId) &&
+            deviceExists(deviceId) &&
+            isValidDeviceGroupUpdate(groupId)
+          );
+        allow delete: if isAdminOwnerOfDevice(deviceId) || (
+            isDevice(deviceId) &&
+            deviceExists(deviceId) &&
+            resource.data.isAutoGroup == false &&
+            (!('lockedUntil' in resource.data) ||
+             resource.data.lockedUntil == null ||
+             resource.data.lockedUntil <= request.time)
+          );
+      }
+
+      // 7. Temporary unlock grants (Admin read/write/delete; Device read-only)
       match /grants/{packageName} {
         allow read: if isAdminOwnerOfDevice(deviceId) ||
           (isDevice(deviceId) && deviceExists(deviceId));
@@ -629,7 +785,7 @@ service cloud.firestore {
         allow delete: if isAdminOwnerOfDevice(deviceId);
       }
 
-      // 7. Minute & Day Pass requests (Device read/create only; Admin read/update/delete)
+      // 8. Minute & Day Pass requests (Device read/create only; Admin read/update/delete)
       match /requests/{requestId} {
         allow read: if isAdminOwnerOfDevice(deviceId) ||
           (isDevice(deviceId) && deviceExists(deviceId));
@@ -641,7 +797,7 @@ service cloud.firestore {
         allow delete: if isAdminOwnerOfDevice(deviceId);
       }
 
-      // 8. Append-only tamper & audit events (Device create-only; Admin read/delete)
+      // 9. Append-only tamper & audit events (Device create-only; Admin read/delete)
       match /events/{eventId} {
         allow read: if isAdminOwnerOfDevice(deviceId);
         allow create: if isDevice(deviceId) &&

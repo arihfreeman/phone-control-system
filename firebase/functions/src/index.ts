@@ -17,6 +17,32 @@ const db = admin.firestore();
 const PING_INTERVAL_MS = 5 * 60 * 1000;
 const MISSED_PING_THRESHOLD = 3; // 3 missed pings = 15 minutes
 const REQUEST_COOLDOWN_MS = 10 * 60 * 1000; // 1 request per app every 10 minutes
+const PAIRING_CODE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+function nameToInternalEmail(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  return `${slug || 'user'}@phonecontrol.local`;
+}
+
+function generateSixDigitCode(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+async function verifyBearerToken(req: { headers: { authorization?: string } }): Promise<admin.auth.DecodedIdToken | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken) return null;
+  try {
+    return await admin.auth().verifyIdToken(idToken);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Authoritative Server Time endpoint so the phone cannot cheat timers by changing its local clock.
@@ -30,20 +56,10 @@ export const getServerTime = onRequest({ cors: true }, (_req, res) => {
   });
 });
 
-function nameToInternalEmail(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '.')
-    .replace(/^\.+|\.+$/g, '');
-  return `${slug || 'user'}@phonecontrol.local`;
-}
-
 /**
  * Simple Name + Password registration for a filtered Android phone user:
- * Creates a Firebase Auth account using an internal identifier derived from their Name,
- * assigns custom claims { role: 'device', deviceId }, attaches the phone to the admin dashboard,
- * and lets the phone stay signed in permanently.
+ * Creates a Firebase Auth account, initializes devices/{deviceId} with paired: false,
+ * and immediately generates a real 6-digit pairing code to link with the web dashboard.
  */
 export const registerFilteredUser = onRequest({ cors: true }, async (req, res) => {
   if (req.method !== 'POST') {
@@ -68,16 +84,6 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
   const internalEmail = nameToInternalEmail(name);
 
   try {
-    let adminUid = process.env.DEFAULT_ADMIN_UID || '';
-    if (!adminUid) {
-      const adminsSnap = await db.collection('admins').limit(1).get();
-      if (adminsSnap.empty) {
-        res.status(503).json({ error: 'Admin account not initialized yet.' });
-        return;
-      }
-      adminUid = adminsSnap.docs[0].id;
-    }
-
     const userRecord = await admin.auth().createUser({
       email: internalEmail,
       password,
@@ -90,8 +96,12 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
       deviceId,
     });
 
+    const pairingCode = generateSixDigitCode();
     const nowTs = admin.firestore.FieldValue.serverTimestamp();
+    const expiresTs = admin.firestore.Timestamp.fromMillis(Date.now() + PAIRING_CODE_TTL_MS);
+
     const deviceRef = db.collection('devices').doc(deviceId);
+    const codeRef = db.collection('pairingCodes').doc(pairingCode);
     const batch = db.batch();
 
     batch.set(deviceRef, {
@@ -100,7 +110,9 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
       ownerUid: userRecord.uid,
       ownerName: name,
       category: 'Unassigned',
-      adminUid,
+      adminUid: null,
+      paired: false,
+      pairingCode,
       pairedAt: nowTs,
       status: 'online',
       lastPingAt: nowTs,
@@ -121,16 +133,15 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
       },
     });
 
-    batch.set(deviceRef.collection('config').doc('rules'), {
-      allowedDomains: [],
-      blockedWords: [],
-      blockAdultSites: true,
-      blockPlayStore: true,
-      blockApkInstalls: true,
-      autoLockNewApps: true,
-      alwaysAllowedPackages: [],
-      updatedAt: nowTs,
-      updatedBy: adminUid,
+    batch.set(codeRef, {
+      code: pairingCode,
+      deviceId,
+      ownerName: name,
+      deviceName: name,
+      adminUid: null,
+      used: false,
+      expiresAt: expiresTs,
+      createdAt: nowTs,
     });
 
     await batch.commit();
@@ -140,6 +151,8 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
       deviceName: name,
       ownerName: name,
       internalEmail,
+      pairingCode,
+      paired: false,
       serverTimeMs: Date.now(),
     });
   } catch (err: unknown) {
@@ -149,14 +162,201 @@ export const registerFilteredUser = onRequest({ cors: true }, async (req, res) =
       return;
     }
     logger.error('registerFilteredUser error', err);
-    res.status(500).json({ error: 'Failed to create account.' });
+    res.status(500).json({ error: 'Failed to create account. Check network and try again.' });
   }
 });
 
 /**
- * Pairs an Android device using a 6-digit admin-generated pairing code.
- * Returns a Firebase Custom Auth Token scoped strictly to { role: 'device', deviceId }.
- * Admin email/password is NEVER entered on the controlled phone.
+ * Called by a signed-in Android device to generate or refresh a real 6-digit pairing code
+ * whenever the phone is not yet paired with the web dashboard.
+ */
+export const requestPairingCode = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const decoded = await verifyBearerToken(req);
+  if (!decoded || decoded.role !== 'device' || typeof decoded.deviceId !== 'string') {
+    res.status(401).json({ error: 'Device authentication required.' });
+    return;
+  }
+
+  const deviceId = decoded.deviceId;
+  const deviceRef = db.collection('devices').doc(deviceId);
+
+  try {
+    const snap = await deviceRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Device record not found.' });
+      return;
+    }
+    const data = snap.data()!;
+    if (data.paired === true && data.adminUid) {
+      res.status(200).json({
+        deviceId,
+        paired: true,
+        pairingCode: null,
+        serverTimeMs: Date.now(),
+      });
+      return;
+    }
+
+    const pairingCode = generateSixDigitCode();
+    const nowTs = admin.firestore.FieldValue.serverTimestamp();
+    const expiresTs = admin.firestore.Timestamp.fromMillis(Date.now() + PAIRING_CODE_TTL_MS);
+    const ownerName = data.ownerName || data.name || 'Android Phone';
+
+    const batch = db.batch();
+    batch.update(deviceRef, {
+      pairingCode,
+      lastPingAt: nowTs,
+    });
+    batch.set(db.collection('pairingCodes').doc(pairingCode), {
+      code: pairingCode,
+      deviceId,
+      ownerName,
+      deviceName: ownerName,
+      adminUid: null,
+      used: false,
+      expiresAt: expiresTs,
+      createdAt: nowTs,
+    });
+    await batch.commit();
+
+    res.status(200).json({
+      deviceId,
+      paired: false,
+      pairingCode,
+      serverTimeMs: Date.now(),
+    });
+  } catch (err) {
+    logger.error('requestPairingCode error', err);
+    res.status(500).json({ error: 'Could not generate pairing code.' });
+  }
+});
+
+/**
+ * Called by the Admin on the iPhone Web Dashboard to claim a 6-digit pairing code shown on Android.
+ * Immediately sets paired: true and adminUid on devices/{deviceId} and wakes the phone via FCM.
+ */
+export const claimPairingCode = onRequest({ cors: true }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  const decoded = await verifyBearerToken(req);
+  if (!decoded || decoded.role !== 'admin') {
+    res.status(403).json({ error: 'Admin authentication required.' });
+    return;
+  }
+
+  const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+  const category =
+    typeof req.body?.category === 'string' && req.body.category.trim().length > 0
+      ? req.body.category.trim().slice(0, 50)
+      : 'Unassigned';
+
+  if (!/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: 'Enter a valid 6-digit pairing code.' });
+    return;
+  }
+
+  const codeRef = db.collection('pairingCodes').doc(code);
+
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const codeSnap = await tx.get(codeRef);
+      if (!codeSnap.exists) throw new Error('NOT_FOUND');
+
+      const codeData = codeSnap.data()!;
+      if (codeData.used === true) throw new Error('ALREADY_USED');
+      const expiresAt = codeData.expiresAt?.toMillis?.() ?? 0;
+      if (Date.now() > expiresAt) throw new Error('EXPIRED');
+
+      const deviceId: string = codeData.deviceId;
+      if (!deviceId) throw new Error('INVALID_CODE');
+
+      const deviceRef = db.collection('devices').doc(deviceId);
+      const deviceSnap = await tx.get(deviceRef);
+      if (!deviceSnap.exists) throw new Error('DEVICE_NOT_FOUND');
+
+      const nowTs = admin.firestore.FieldValue.serverTimestamp();
+      tx.update(codeRef, {
+        used: true,
+        usedAt: nowTs,
+        adminUid: decoded.uid,
+      });
+
+      tx.update(deviceRef, {
+        adminUid: decoded.uid,
+        paired: true,
+        pairingCode: null,
+        pairedAt: nowTs,
+        category,
+        status: 'online',
+      });
+
+      const rulesRef = deviceRef.collection('config').doc('rules');
+      tx.set(
+        rulesRef,
+        {
+          allowedDomains: [],
+          blockedWords: [],
+          blockAdultSites: true,
+          blockPlayStore: false,
+          blockApkInstalls: false,
+          autoLockNewApps: false,
+          alwaysAllowedPackages: [],
+          updatedAt: nowTs,
+          updatedBy: decoded.uid,
+        },
+        { merge: true }
+      );
+
+      const fcmToken = deviceSnap.data()?.fcmToken || null;
+      const ownerName = deviceSnap.data()?.ownerName || deviceSnap.data()?.name || 'Phone';
+      return { deviceId, ownerName, fcmToken };
+    });
+
+    await sendSilentWakeToDevice(result.fcmToken, {
+      type: 'DEVICE_PAIRED',
+      deviceId: result.deviceId,
+      serverTimeMs: String(Date.now()),
+    });
+
+    res.status(200).json({
+      paired: true,
+      deviceId: result.deviceId,
+      ownerName: result.ownerName,
+      serverTimeMs: Date.now(),
+    });
+  } catch (err: unknown) {
+    const msg = (err as Error).message;
+    if (msg === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Pairing code not found. Check the 6 digits on the Android phone.' });
+      return;
+    }
+    if (msg === 'ALREADY_USED') {
+      res.status(409).json({ error: 'This pairing code has already been used.' });
+      return;
+    }
+    if (msg === 'EXPIRED') {
+      res.status(410).json({ error: 'Pairing code expired. Tap Refresh Code on the Android phone.' });
+      return;
+    }
+    if (msg === 'DEVICE_NOT_FOUND' || msg === 'INVALID_CODE') {
+      res.status(404).json({ error: 'No Android device matches this code.' });
+      return;
+    }
+    logger.error('claimPairingCode error', err);
+    res.status(500).json({ error: 'Failed to pair device.' });
+  }
+});
+
+/**
+ * Legacy / reverse pairing: pairs a signed-in Android device using an admin-generated 6-digit code.
  */
 export const pairDevice = onRequest({ cors: true }, async (req, res) => {
   if (req.method !== 'POST') {
@@ -173,29 +373,28 @@ export const pairDevice = onRequest({ cors: true }, async (req, res) => {
     return;
   }
 
+  const decoded = await verifyBearerToken(req);
   const codeRef = db.collection('pairingCodes').doc(code);
 
   try {
     const result = await db.runTransaction(async (tx) => {
       const codeSnap = await tx.get(codeRef);
-      if (!codeSnap.exists) {
-        throw new Error('NOT_FOUND');
-      }
+      if (!codeSnap.exists) throw new Error('NOT_FOUND');
       const data = codeSnap.data()!;
-      if (data.used === true) {
-        throw new Error('ALREADY_USED');
-      }
+      if (data.used === true) throw new Error('ALREADY_USED');
       const expiresAt = data.expiresAt?.toMillis?.() ?? 0;
-      if (Date.now() > expiresAt) {
-        throw new Error('EXPIRED');
-      }
+      if (Date.now() > expiresAt) throw new Error('EXPIRED');
+      if (!data.adminUid) throw new Error('NOT_ADMIN_CODE');
 
-      const deviceId: string = data.deviceId;
       const adminUid: string = data.adminUid;
+      const deviceId: string =
+        decoded?.role === 'device' && typeof decoded.deviceId === 'string'
+          ? decoded.deviceId
+          : data.deviceId;
       const deviceName: string = data.deviceName || 'Controlled Phone';
       const nowTs = admin.firestore.FieldValue.serverTimestamp();
 
-      tx.update(codeRef, { used: true, usedAt: nowTs });
+      tx.update(codeRef, { used: true, usedAt: nowTs, deviceId });
 
       const deviceRef = db.collection('devices').doc(deviceId);
       tx.set(
@@ -204,6 +403,8 @@ export const pairDevice = onRequest({ cors: true }, async (req, res) => {
           deviceId,
           name: deviceName,
           adminUid,
+          paired: true,
+          pairingCode: null,
           pairedAt: nowTs,
           status: 'online',
           lastPingAt: nowTs,
@@ -233,9 +434,9 @@ export const pairDevice = onRequest({ cors: true }, async (req, res) => {
           allowedDomains: [],
           blockedWords: [],
           blockAdultSites: true,
-          blockPlayStore: true,
-          blockApkInstalls: true,
-          autoLockNewApps: true,
+          blockPlayStore: false,
+          blockApkInstalls: false,
+          autoLockNewApps: false,
           alwaysAllowedPackages: [],
           updatedAt: nowTs,
           updatedBy: adminUid,
@@ -255,6 +456,7 @@ export const pairDevice = onRequest({ cors: true }, async (req, res) => {
       customToken,
       deviceId: result.deviceId,
       deviceName: result.deviceName,
+      paired: true,
       serverTimeMs: Date.now(),
     });
   } catch (err: unknown) {
@@ -292,7 +494,6 @@ export const onDevicePingUpdated = onDocumentUpdated('devices/{deviceId}', async
   const beforePing = before.lastPingAt?.toMillis?.() ?? 0;
   const afterPing = after.lastPingAt?.toMillis?.() ?? 0;
 
-  // Reset offline tracking when a fresh heartbeat arrives
   if (afterPing > beforePing) {
     const updates: Record<string, unknown> = {};
     if (after.status !== 'online') updates.status = 'online';
@@ -305,7 +506,9 @@ export const onDevicePingUpdated = onDocumentUpdated('devices/{deviceId}', async
     }
   }
 
-  // Server-side permission drop detection (in addition to phone-side tamper reporting)
+  // Only alert on permission drop once paired
+  if (after.paired !== true || !after.adminUid) return;
+
   const beforePerms = (before.permissions || {}) as Record<string, boolean>;
   const afterPerms = (after.permissions || {}) as Record<string, boolean>;
   const permLabels: Record<string, string> = {
@@ -346,9 +549,9 @@ export const onRequestCreated = onDocumentCreated(
     const deviceSnap = await db.collection('devices').doc(deviceId).get();
     if (!deviceSnap.exists) return;
     const deviceData = deviceSnap.data()!;
-    const adminUid: string = deviceData.adminUid;
+    const adminUid: string | null = deviceData.adminUid || null;
+    if (!adminUid) return;
 
-    // Enforce 10-minute cooldown server-side for the same package
     const cutoff = admin.firestore.Timestamp.fromMillis(Date.now() - REQUEST_COOLDOWN_MS);
     const recentSnap = await db
       .collection('devices')
@@ -367,11 +570,6 @@ export const onRequestCreated = onDocumentCreated(
         resolvedAt: admin.firestore.FieldValue.serverTimestamp(),
         resolvedBy: 'cooldown_guard',
       });
-      logger.info('Auto-denied spam request within 10-minute cooldown', {
-        deviceId,
-        requestId,
-        packageName: reqData.packageName,
-      });
       return;
     }
 
@@ -383,10 +581,8 @@ export const onRequestCreated = onDocumentCreated(
     const actionToken = signNotificationActionToken({ deviceId, requestId, adminUid });
 
     const region = process.env.FUNCTION_REGION || 'us-central1';
-    const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId || '';
-    const actionEndpoint = projectId
-      ? `https://${region}-${projectId}.cloudfunctions.net/handleNotificationAction`
-      : '';
+    const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId || 'phone-control-system';
+    const actionEndpoint = `https://${region}-${projectId}.cloudfunctions.net/handleNotificationAction`;
 
     const personLabel = deviceData.ownerName || deviceData.name || 'Phone';
     await sendAdminAlert(adminUid, {
@@ -423,7 +619,6 @@ export const onRequestUpdated = onDocumentUpdated(
       if (after.requestType === 'day_pass') {
         const endOfDay = new Date(nowMs);
         endOfDay.setUTCHours(23, 59, 59, 999);
-        // Ensure at least 60 minutes if requested late in UTC day; local day end handled cleanly
         expiresAtMs = Math.max(endOfDay.getTime(), nowMs + 60 * 60 * 1000);
       } else {
         const mins = Number(after.requestedMinutes) || 15;
@@ -451,8 +646,7 @@ export const onRequestUpdated = onDocumentUpdated(
       ]);
 
       const deviceSnap = await deviceRef.get();
-      const fcmToken = deviceSnap.data()?.fcmToken;
-      await sendSilentWakeToDevice(fcmToken, {
+      await sendSilentWakeToDevice(deviceSnap.data()?.fcmToken, {
         type: 'GRANT_APPROVED',
         packageName: String(after.packageName),
         expiresAtMs: String(expiresAtMs),
@@ -528,6 +722,7 @@ export const onTamperEventCreated = onDocumentCreated(
     const deviceSnap = await db.collection('devices').doc(deviceId).get();
     if (!deviceSnap.exists) return;
     const deviceData = deviceSnap.data()!;
+    if (!deviceData.adminUid) return;
 
     const personLabel = deviceData.ownerName || deviceData.name || 'Phone';
     const isOfflineType = data.type === 'offline_gap' || data.type === 'app_unregistered';
@@ -552,7 +747,7 @@ export const onTamperEventCreated = onDocumentCreated(
 );
 
 /**
- * Wake phone immediately whenever admin edits global rules or app policies.
+ * Wake phone immediately whenever admin edits global rules, app policies, self-locks, or groups.
  */
 export const onRulesUpdated = onDocumentUpdated('devices/{deviceId}/config/rules', async (event) => {
   const deviceSnap = await db.collection('devices').doc(event.params.deviceId).get();
@@ -569,12 +764,14 @@ export const onAppPolicyUpdated = onDocumentUpdated(
     const after = event.data?.after.data();
     if (!before || !after) return;
 
-    // Only wake device if admin policy fields changed (not usage counter updates from device)
     const beforeTimeout = before.timeoutUntil?.toMillis?.() ?? 0;
     const afterTimeout = after.timeoutUntil?.toMillis?.() ?? 0;
+    const beforeSelfLock = before.selfLockUntil?.toMillis?.() ?? 0;
+    const afterSelfLock = after.selfLockUntil?.toMillis?.() ?? 0;
     const policyChanged =
       before.blocked !== after.blocked ||
       beforeTimeout !== afterTimeout ||
+      beforeSelfLock !== afterSelfLock ||
       before.isNewPending !== after.isNewPending ||
       before.alwaysAllowed !== after.alwaysAllowed ||
       before.dailyLimitMinutes !== after.dailyLimitMinutes ||
@@ -593,14 +790,33 @@ export const onAppPolicyUpdated = onDocumentUpdated(
   }
 );
 
+export const onGroupUpdated = onDocumentUpdated(
+  'devices/{deviceId}/groups/{groupId}',
+  async (event) => {
+    const before = event.data?.before.data();
+    const after = event.data?.after.data();
+    if (!before || !after) return;
+
+    const beforeLock = before.lockedUntil?.toMillis?.() ?? 0;
+    const afterLock = after.lockedUntil?.toMillis?.() ?? 0;
+    if (beforeLock === afterLock) return;
+
+    const deviceSnap = await db.collection('devices').doc(event.params.deviceId).get();
+    await sendSilentWakeToDevice(deviceSnap.data()?.fcmToken, {
+      type: 'RULES_UPDATED',
+      groupId: event.params.groupId,
+      serverTimeMs: String(Date.now()),
+    });
+  }
+);
+
 /**
  * Scheduled every 5 minutes:
- * 1. Checks if 3 pings in a row are missed (15+ minutes) -> logs offline_gap & alerts admin.
- * 2. Sends a silent FCM data-only check -> if token is unregistered, logs app_unregistered & alerts admin.
+ * Checks paired devices for 3 consecutive missed pings (15+ minutes) & silent FCM delete check.
  */
 export const checkDeviceHealth = onSchedule('every 5 minutes', async () => {
   const nowMs = Date.now();
-  const devicesSnap = await db.collection('devices').get();
+  const devicesSnap = await db.collection('devices').where('paired', '==', true).get();
 
   for (const doc of devicesSnap.docs) {
     const device = doc.data();
@@ -609,7 +825,6 @@ export const checkDeviceHealth = onSchedule('every 5 minutes', async () => {
     const elapsedMs = nowMs - lastPingMs;
     const missedCount = Math.floor(elapsedMs / PING_INTERVAL_MS);
 
-    // 1. Check for 3 consecutive missed pings (15 minutes)
     if (missedCount >= MISSED_PING_THRESHOLD) {
       const updates: Record<string, unknown> = {
         status: 'offline',
@@ -634,7 +849,6 @@ export const checkDeviceHealth = onSchedule('every 5 minutes', async () => {
       await deviceRef.update(updates);
     }
 
-    // 2. Silent FCM check to detect app uninstall / cleared app data
     if (device.fcmToken && !device.unregisteredAlertSent) {
       const pushResult = await sendSilentWakeToDevice(device.fcmToken, {
         type: 'SILENT_HEALTH_CHECK',

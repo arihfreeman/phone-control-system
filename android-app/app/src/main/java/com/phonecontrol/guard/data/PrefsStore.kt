@@ -8,9 +8,9 @@ data class CachedGlobalRules(
     val allowedDomains: Set<String> = emptySet(),
     val blockedWords: Set<String> = emptySet(),
     val blockAdultSites: Boolean = true,
-    val blockPlayStore: Boolean = true,
-    val blockApkInstalls: Boolean = true,
-    val autoLockNewApps: Boolean = true,
+    val blockPlayStore: Boolean = false,
+    val blockApkInstalls: Boolean = false,
+    val autoLockNewApps: Boolean = false,
     val alwaysAllowedPackages: Set<String> = emptySet()
 )
 
@@ -23,18 +23,28 @@ class PrefsStore(context: Context) {
         set(value) = prefs.edit().putString("device_id", value).apply()
 
     var deviceName: String
-        get() = prefs.getString("device_name", "Controlled Phone") ?: "Controlled Phone"
+        get() = prefs.getString("device_name", "") ?: ""
         set(value) = prefs.edit().putString("device_name", value).apply()
 
     var ownerName: String
         get() = prefs.getString("owner_name", "") ?: ""
         set(value) = prefs.edit().putString("owner_name", value).apply()
 
-    val isPaired: Boolean
+    val isSignedIn: Boolean
         get() = !deviceId.isNullOrBlank()
+
+    /** True ONLY after the web dashboard has paired this device (devices/{deviceId}.paired == true). */
+    var isPaired: Boolean
+        get() = prefs.getBoolean("is_paired_with_dashboard", false) && !deviceId.isNullOrBlank()
+        set(value) = prefs.edit().putBoolean("is_paired_with_dashboard", value).apply()
+
+    var pairingCode: String?
+        get() = prefs.getString("pairing_code", null)
+        set(value) = prefs.edit().putString("pairing_code", value).apply()
 
     var functionsBaseUrl: String
         get() = prefs.getString("functions_base_url", BuildConfig.FUNCTIONS_BASE_URL)
+            ?.ifBlank { BuildConfig.FUNCTIONS_BASE_URL }
             ?: BuildConfig.FUNCTIONS_BASE_URL
         set(value) = prefs.edit().putString("functions_base_url", value.trimEnd('/')).apply()
 
@@ -46,7 +56,7 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("dark_mode", true)
         set(value) = prefs.edit().putBoolean("dark_mode", value).apply()
 
-    // Authoritative Server Time Anchor (cannot be cheated by changing phone clock)
+    // Authoritative Server Time Anchor
     var syncedServerEpochMs: Long
         get() = prefs.getLong("synced_server_epoch_ms", 0L)
         set(value) = prefs.edit().putLong("synced_server_epoch_ms", value).apply()
@@ -59,7 +69,6 @@ class PrefsStore(context: Context) {
         get() = prefs.getLong("last_known_trusted_epoch_ms", 0L)
         set(value) = prefs.edit().putLong("last_known_trusted_epoch_ms", value).apply()
 
-    // Offline cached global rules (persist across Airplane Mode & reboots)
     fun saveGlobalRules(rules: CachedGlobalRules) {
         prefs.edit()
             .putStringSet("allowed_domains", rules.allowedDomains)
@@ -77,14 +86,13 @@ class PrefsStore(context: Context) {
             allowedDomains = prefs.getStringSet("allowed_domains", emptySet())?.toSet() ?: emptySet(),
             blockedWords = prefs.getStringSet("blocked_words", emptySet())?.toSet() ?: emptySet(),
             blockAdultSites = prefs.getBoolean("block_adult_sites", true),
-            blockPlayStore = prefs.getBoolean("block_play_store", true),
-            blockApkInstalls = prefs.getBoolean("block_apk_installs", true),
-            autoLockNewApps = prefs.getBoolean("auto_lock_new_apps", true),
+            blockPlayStore = prefs.getBoolean("block_play_store", false),
+            blockApkInstalls = prefs.getBoolean("block_apk_installs", false),
+            autoLockNewApps = prefs.getBoolean("auto_lock_new_apps", false),
             alwaysAllowedPackages = prefs.getStringSet("always_allowed_packages", emptySet())?.toSet() ?: emptySet()
         )
     }
 
-    // Track last permission snapshot to fire instant tamper alerts when a permission turns off
     fun getLastPerm(key: String): Boolean = prefs.getBoolean("perm_last_$key", false)
     fun setLastPerm(key: String, value: Boolean) {
         prefs.edit().putBoolean("perm_last_$key", value).apply()

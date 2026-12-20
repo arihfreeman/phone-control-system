@@ -1,16 +1,31 @@
 package com.phonecontrol.guard.core
 
 import android.content.Context
+import android.content.pm.PackageManager
 import com.phonecontrol.guard.data.ControlDao
 import com.phonecontrol.guard.data.PrefsStore
 
 sealed class BlockDecision {
     data object Allowed : BlockDecision()
-    data class Blocked(val reasonTitle: String, val reasonDetail: String) : BlockDecision()
+    data class Blocked(
+        val reasonTitle: String,
+        val reasonDetail: String,
+        val allowRequest: Boolean = true
+    ) : BlockDecision()
 }
 
 /**
- * Deterministic offline-capable policy evaluator using authoritative server time.
+ * Safe deterministic policy evaluator:
+ * 1. NEVER blocks any apps on install.
+ * 2. Blocking turns on ONLY after:
+ *    - Account signed in (Name + Password)
+ *    - Paired with web dashboard
+ *    - Accessibility Service granted
+ *    - Usage Stats permission granted
+ * 3. ALWAYS whitelists Settings, Keyboards (Samsung Keyboard etc.), Phone/Dialer, Messages,
+ *    System UI, Launcher, this app, and system apps.
+ * 4. Enforces Self-Lock, 1-Click Locked App Groups, Admin Instant Block, Admin Timeout,
+ *    Set Hours, and Daily Limits using authoritative server time.
  */
 class RuleEvaluator(
     private val context: Context,
@@ -19,16 +34,31 @@ class RuleEvaluator(
     private val serverTime: ServerTimeManager,
     private val usageTracker: UsageTracker
 ) {
-    private val playStorePackages = setOf("com.android.vending")
-    private val apkInstallerPackages = setOf(
-        "com.google.android.packageinstaller",
-        "com.android.packageinstaller",
-        "com.samsung.android.packageinstaller"
-    )
+    fun isBlockingActive(): Boolean {
+        return prefs.isSignedIn &&
+            prefs.isPaired &&
+            PermissionMonitor.isAccessibilityEnabled(context) &&
+            PermissionMonitor.isUsageAccessEnabled(context)
+    }
 
     suspend fun evaluate(packageName: String): BlockDecision {
-        // 1. Always Allowed: Phone calls, 911, system dialer, launcher, our control app
+        // 0. Never block anything until signed in, paired, and Accessibility + Usage granted
+        if (!isBlockingActive()) {
+            return BlockDecision.Allowed
+        }
+
+        // 1. Always Whitelisted: Settings, Keyboards, Phone/Dialer, Messages, System UI, Launcher, This App
         if (AlwaysAllowedPackages.isSystemAlwaysAllowed(context, packageName)) {
+            return BlockDecision.Allowed
+        }
+
+        // Hide & whitelist core system apps
+        val appInfo = try {
+            context.packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        } catch (_: Exception) {
+            null
+        }
+        if (AlwaysAllowedPackages.isHiddenSystemApp(context, appInfo)) {
             return BlockDecision.Allowed
         }
 
@@ -42,63 +72,64 @@ class RuleEvaluator(
             return BlockDecision.Allowed
         }
 
-        // 2. Active Admin-Approved Grant (Minutes or Day Pass) verified against server time
         val trustedNow = serverTime.trustedNowMs()
+
+        // 2. Active Admin-Approved Grant (Minutes or Day Pass) overrides blocks until expiry
         val grant = dao.getGrant(packageName)
         if (grant != null && !grant.revoked && grant.expiresAtMs > trustedNow) {
             return BlockDecision.Allowed
         }
 
-        // 3. Play Store & APK Installer Anti-Bypass Locks
-        if (globalRules.blockPlayStore && packageName in playStorePackages) {
+        // 3. Self-Lock (user locked this app on phone — only timer expiry or Web Dashboard can unlock)
+        if (policy != null && policy.selfLockUntilMs > trustedNow) {
+            val remainingMins = ((policy.selfLockUntilMs - trustedNow) / 60_000L) + 1
             return BlockDecision.Blocked(
-                reasonTitle = "Play Store Blocked",
-                reasonDetail = "Installing apps is locked by admin."
-            )
-        }
-        if (globalRules.blockApkInstalls && packageName in apkInstallerPackages) {
-            return BlockDecision.Blocked(
-                reasonTitle = "APK Install Blocked",
-                reasonDetail = "Sideloading apps is locked by admin."
+                reasonTitle = "Self-Locked",
+                reasonDetail = "Locked for ${formatMinutes(remainingMins)}. Only the web dashboard can unlock early.",
+                allowRequest = true
             )
         }
 
-        // 4. Unknown / Newly Installed App Lock
-        if (policy == null) {
-            if (globalRules.autoLockNewApps) {
+        // 4. 1-Click Locked App Group (only timer expiry or Web Dashboard can unlock early)
+        val groups = dao.getAllGroups()
+        for (group in groups) {
+            if (group.lockedUntilMs > trustedNow && packageName in group.packageList()) {
+                val remainingMins = ((group.lockedUntilMs - trustedNow) / 60_000L) + 1
                 return BlockDecision.Blocked(
-                    reasonTitle = "New App Locked",
-                    reasonDetail = "Waiting for admin approval."
+                    reasonTitle = "Group Locked: ${group.name}",
+                    reasonDetail = "Locked for ${formatMinutes(remainingMins)}. Only the web dashboard can unlock early.",
+                    allowRequest = true
                 )
             }
+        }
+
+        // 5. Admin Policy checks (if synced; unknown apps are NEVER blocked on install unless autoLockNewApps is enabled by admin)
+        if (policy == null) {
             return BlockDecision.Allowed
         }
 
-        if (policy.isNewPending) {
+        if (policy.isNewPending && globalRules.autoLockNewApps) {
             return BlockDecision.Blocked(
                 reasonTitle = "New App Locked",
-                reasonDetail = "Waiting for admin to allow this app."
+                reasonDetail = "Waiting for admin approval."
             )
         }
 
-        // 5. Instant Block
         if (policy.blocked) {
             return BlockDecision.Blocked(
                 reasonTitle = "Blocked",
-                reasonDetail = "This app is blocked by admin."
+                reasonDetail = "This app is blocked from the web dashboard."
             )
         }
 
-        // 5b. Temporary Admin Timeout (evaluated against server time)
         if (policy.timeoutUntilMs > trustedNow) {
             val remainingMins = ((policy.timeoutUntilMs - trustedNow) / 60_000L) + 1
             return BlockDecision.Blocked(
                 reasonTitle = "Timed Out",
-                reasonDetail = "Locked for $remainingMins more minute(s) by admin."
+                reasonDetail = "Locked for ${formatMinutes(remainingMins)} from the web dashboard."
             )
         }
 
-        // 6. Scheduled Blocked Hours (evaluated against server time)
         if (policy.scheduleEnabled && isInsideBlockedWindow(
                 policy.blockedStartHour,
                 policy.blockedStartMinute,
@@ -114,7 +145,6 @@ class RuleEvaluator(
             )
         }
 
-        // 7. Daily Minute Limit (locks immediately at 0 remaining)
         if (policy.dailyLimitMinutes > 0) {
             val todayKey = serverTime.currentDateKey()
             val storedToday = if (policy.usageDateKey == todayKey) policy.usedTodayMinutes else 0
@@ -128,6 +158,16 @@ class RuleEvaluator(
         }
 
         return BlockDecision.Allowed
+    }
+
+    private fun formatMinutes(totalMins: Long): String {
+        val h = totalMins / 60
+        val m = totalMins % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
     }
 
     private fun isInsideBlockedWindow(
@@ -144,7 +184,6 @@ class RuleEvaluator(
         return if (startTotal <= endTotal) {
             nowTotal in startTotal until endTotal
         } else {
-            // Overnight window (e.g., 22:00 to 07:00)
             nowTotal >= startTotal || nowTotal < endTotal
         }
     }

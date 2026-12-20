@@ -8,11 +8,13 @@ data class AppPolicyEntity(
     @PrimaryKey val packageName: String,
     val appName: String,
     val versionName: String,
+    val category: String = "Other",
     val isSystemApp: Boolean,
     val isAlwaysAllowedSystem: Boolean,
     val isNewPending: Boolean,
     val blocked: Boolean,
     val timeoutUntilMs: Long = 0L,
+    val selfLockUntilMs: Long = 0L,
     val alwaysAllowed: Boolean,
     val dailyLimitMinutes: Int,
     val scheduleEnabled: Boolean,
@@ -25,6 +27,20 @@ data class AppPolicyEntity(
     val installedAtMs: Long,
     val updatedAtMs: Long
 )
+
+@Entity(tableName = "app_groups")
+data class AppGroupEntity(
+    @PrimaryKey val groupId: String,
+    val name: String,
+    val isAutoGroup: Boolean,
+    val packagesCsv: String,
+    val lockedUntilMs: Long = 0L,
+    val lockedBy: String? = null,
+    val updatedAtMs: Long = 0L
+) {
+    fun packageList(): List<String> =
+        packagesCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+}
 
 @Entity(tableName = "active_grants")
 data class ActiveGrantEntity(

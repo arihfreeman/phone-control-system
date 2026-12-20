@@ -9,7 +9,7 @@ import androidx.room.Query
 interface ControlDao {
 
     // App Policies
-    @Query("SELECT * FROM app_policies")
+    @Query("SELECT * FROM app_policies ORDER BY appName ASC")
     suspend fun getAllPolicies(): List<AppPolicyEntity>
 
     @Query("SELECT * FROM app_policies WHERE packageName = :pkg LIMIT 1")
@@ -23,6 +23,28 @@ interface ControlDao {
 
     @Query("UPDATE app_policies SET usedTodayMinutes = :minutes, usageDateKey = :dateKey WHERE packageName = :pkg")
     suspend fun updateUsage(pkg: String, minutes: Int, dateKey: String)
+
+    @Query("UPDATE app_policies SET selfLockUntilMs = :untilMs, updatedAtMs = :updatedAtMs WHERE packageName = :pkg")
+    suspend fun updateSelfLock(pkg: String, untilMs: Long, updatedAtMs: Long)
+
+    // App Groups (Auto-Groups & Custom Groups)
+    @Query("SELECT * FROM app_groups ORDER BY isAutoGroup DESC, name ASC")
+    suspend fun getAllGroups(): List<AppGroupEntity>
+
+    @Query("SELECT * FROM app_groups WHERE groupId = :groupId LIMIT 1")
+    suspend fun getGroup(groupId: String): AppGroupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGroup(group: AppGroupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGroups(groups: List<AppGroupEntity>)
+
+    @Query("DELETE FROM app_groups WHERE groupId = :groupId")
+    suspend fun deleteGroup(groupId: String)
+
+    @Query("DELETE FROM app_groups")
+    suspend fun clearGroups()
 
     // Active Grants
     @Query("SELECT * FROM active_grants WHERE packageName = :pkg LIMIT 1")

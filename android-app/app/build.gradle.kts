@@ -17,12 +17,10 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Set this to your deployed Firebase Cloud Functions base URL:
-        // e.g. "https://us-central1-YOUR_PROJECT_ID.cloudfunctions.net"
         buildConfigField(
             "String",
             "FUNCTIONS_BASE_URL",
-            "\"https://us-central1-YOUR_FIREBASE_PROJECT_ID.cloudfunctions.net\""
+            "\"https://us-central1-phone-control-system.cloudfunctions.net\""
         )
     }
 

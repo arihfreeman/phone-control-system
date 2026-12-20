@@ -12,10 +12,10 @@ export interface DeviceDoc {
   name: string;
   ownerUid?: string;
   ownerName?: string;
-  ownerPhone?: string;
-  ownerEmail?: string;
   category?: string;
-  adminUid: string;
+  adminUid: string | null;
+  paired?: boolean;
+  pairingCode?: string | null;
   status: 'online' | 'offline' | 'unregistered';
   lastPingAt: Timestamp | null;
   consecutiveMissedPings: number;
@@ -42,6 +42,7 @@ export interface AppPolicyDoc {
   packageName: string;
   appName: string;
   versionName: string;
+  category?: string;
   isSystemApp: boolean;
   isAlwaysAllowedSystem: boolean;
   usedTodayMinutes: number;
@@ -49,6 +50,7 @@ export interface AppPolicyDoc {
   isNewPending: boolean;
   blocked: boolean;
   timeoutUntil?: Timestamp | null;
+  selfLockUntil?: Timestamp | null;
   alwaysAllowed: boolean;
   dailyLimitMinutes: number;
   scheduleEnabled: boolean;
@@ -56,6 +58,16 @@ export interface AppPolicyDoc {
   blockedStartMinute: number;
   blockedEndHour: number;
   blockedEndMinute: number;
+}
+
+export interface AppGroupDoc {
+  groupId: string;
+  name: string;
+  isAutoGroup: boolean;
+  packages: string[];
+  lockedUntil?: Timestamp | null;
+  lockedBy?: 'self' | 'admin' | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface TimeRequestDoc {

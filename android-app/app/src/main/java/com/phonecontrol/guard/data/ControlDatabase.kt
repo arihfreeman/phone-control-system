@@ -8,11 +8,12 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         AppPolicyEntity::class,
+        AppGroupEntity::class,
         ActiveGrantEntity::class,
         RequestCooldownEntity::class,
         PendingEventEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class ControlDatabase : RoomDatabase() {

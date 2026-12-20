@@ -30,14 +30,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-/**
- * Persistent Foreground Service:
- * - Auto-starts on boot and stays alive in background.
- * - Maintains live Firestore rule listeners (mirrored offline to Room DB).
- * - Enforces daily timers & approved-grant expiry every second (auto-locks at 0).
- * - Detects permission drops immediately (Accessibility, Usage, VPN, Overlay) -> instant Tamper Alert.
- * - Sends silent health check-in every 5 minutes.
- */
 class ControlForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -60,7 +52,7 @@ class ControlForegroundService : Service() {
         startForegroundNotification()
         scheduleBackupPingWorker()
 
-        if (PhoneControlApp.instance.prefs.isPaired) {
+        if (PhoneControlApp.instance.prefs.isSignedIn) {
             syncManager.startRealtimeListeners()
             startWatchdogLoop()
             startFiveMinuteHealthPingLoop()
@@ -105,31 +97,32 @@ class ControlForegroundService : Service() {
                 delay(1000L)
                 tickCounter++
 
-                val fgPkg = GuardAccessibilityService.currentForegroundPackage
-                if (!fgPkg.isNullOrBlank() &&
-                    fgPkg != packageName &&
-                    !AlwaysAllowedPackages.isSystemAlwaysAllowed(this@ControlForegroundService, fgPkg)
-                ) {
-                    usageTracker.tickForegroundSecond(fgPkg)
-                    val decision = evaluator.evaluate(fgPkg)
-                    if (decision is BlockDecision.Blocked) {
-                        val blockIntent = Intent(this@ControlForegroundService, BlockedActivity::class.java).apply {
-                            addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                    Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            )
-                            putExtra(BlockedActivity.EXTRA_PACKAGE, fgPkg)
-                            putExtra(BlockedActivity.EXTRA_REASON_TITLE, decision.reasonTitle)
-                            putExtra(BlockedActivity.EXTRA_REASON_DETAIL, decision.reasonDetail)
-                            putExtra(BlockedActivity.EXTRA_ALLOW_REQUEST, true)
+                if (evaluator.isBlockingActive()) {
+                    val fgPkg = GuardAccessibilityService.currentForegroundPackage
+                    if (!fgPkg.isNullOrBlank() &&
+                        !AlwaysAllowedPackages.isSystemAlwaysAllowed(this@ControlForegroundService, fgPkg)
+                    ) {
+                        usageTracker.tickForegroundSecond(fgPkg)
+                        val decision = evaluator.evaluate(fgPkg)
+                        if (decision is BlockDecision.Blocked) {
+                            val blockIntent = Intent(this@ControlForegroundService, BlockedActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                )
+                                putExtra(BlockedActivity.EXTRA_PACKAGE, fgPkg)
+                                putExtra(BlockedActivity.EXTRA_REASON_TITLE, decision.reasonTitle)
+                                putExtra(BlockedActivity.EXTRA_REASON_DETAIL, decision.reasonDetail)
+                                putExtra(BlockedActivity.EXTRA_ALLOW_REQUEST, decision.allowRequest)
+                            }
+                            startActivity(blockIntent)
                         }
-                        startActivity(blockIntent)
                     }
                 }
 
-                // Every 10 seconds: check for turned-off permissions or clock tampering
-                if (tickCounter % 10 == 0) {
+                // Every 10 seconds: check permissions & clock tamper (only once paired)
+                if (tickCounter % 10 == 0 && PhoneControlApp.instance.prefs.isPaired) {
                     checkPermissionsForTampering()
                     if (PhoneControlApp.instance.serverTime.isLocalClockTampered()) {
                         syncManager.recordTamperEvent(
@@ -140,8 +133,8 @@ class ControlForegroundService : Service() {
                     }
                 }
 
-                // Every 60 seconds: sync usage counters
-                if (tickCounter % 60 == 0) {
+                // Every 60 seconds: persist usage counters
+                if (tickCounter % 60 == 0 && PhoneControlApp.instance.prefs.isPaired) {
                     val usageMap = usageTracker.getTodayUsageMinutesMap()
                     val todayKey = PhoneControlApp.instance.serverTime.currentDateKey()
                     val dao = PhoneControlApp.instance.db.dao()
@@ -178,7 +171,6 @@ class ControlForegroundService : Service() {
         }
 
         if (dropped) {
-            // Immediately push updated permission state to Firestore
             syncManager.sendHealthPing()
         }
     }
@@ -189,7 +181,7 @@ class ControlForegroundService : Service() {
             while (isActive) {
                 syncManager.sendHealthPing()
                 syncManager.syncInstalledApps(usageTracker.getTodayUsageMinutesMap())
-                delay(5 * 60 * 1000L) // Silent check-in every 5 minutes
+                delay(5 * 60 * 1000L)
             }
         }
     }

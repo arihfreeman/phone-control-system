@@ -47,7 +47,7 @@ jobs:
           FUNCTIONS_BASE_URL: ${{ secrets.FUNCTIONS_BASE_URL }}
         run: |
           if [ -n "$FUNCTIONS_BASE_URL" ]; then
-            sed -i "s|https://us-central1-YOUR_FIREBASE_PROJECT_ID.cloudfunctions.net|${FUNCTIONS_BASE_URL}|g" app/build.gradle.kts
+            sed -i "s|https://us-central1-phone-control-system.cloudfunctions.net|${FUNCTIONS_BASE_URL}|g" app/build.gradle.kts
             echo "Injected FUNCTIONS_BASE_URL into build.gradle.kts."
           fi
 

@@ -17,7 +17,7 @@ class HealthPingWorker(
 
     override suspend fun doWork(): Result {
         val app = PhoneControlApp.instance
-        if (!app.prefs.isPaired) return Result.success()
+        if (!app.prefs.isSignedIn) return Result.success()
 
         // Ensure foreground service is running
         try {

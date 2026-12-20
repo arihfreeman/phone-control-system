@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, isFirebaseConfigured } from '../firebase';
 
 interface LoginViewProps {
   theme: 'dark' | 'light';
@@ -16,17 +16,31 @@ export const LoginView: React.FC<LoginViewProps> = ({ theme, onToggleTheme }) =>
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    setLoading(true);
 
+    if (!isFirebaseConfigured) {
+      setError(
+        'Firebase web config is missing (VITE_FIREBASE_API_KEY / VITE_FIREBASE_APP_ID). Add your phone-control-system Web App keys in Netlify Environment Variables and redeploy.'
+      );
+      return;
+    }
+
+    setLoading(true);
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       const tokenResult = await cred.user.getIdTokenResult(true);
       if (tokenResult.claims.role !== 'admin') {
         await signOut(auth);
-        setError('This account is not authorized as an admin.');
+        setError('This account does not have the admin role claim.');
       }
-    } catch {
-      setError('Invalid email or password.');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setError('Invalid email or password.');
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error. Check your internet connection and try again.');
+      } else {
+        setError((err as Error).message || 'Sign in failed.');
+      }
     } finally {
       setLoading(false);
     }
@@ -44,7 +58,13 @@ export const LoginView: React.FC<LoginViewProps> = ({ theme, onToggleTheme }) =>
         </button>
       </div>
 
-      <p className="row-sub">Admin sign in only.</p>
+      <p className="row-sub">Admin sign in.</p>
+
+      {!isFirebaseConfigured && (
+        <div className="notice">
+          Firebase keys not configured yet. Set VITE_FIREBASE_API_KEY and VITE_FIREBASE_APP_ID for project phone-control-system.
+        </div>
+      )}
 
       <form className="login-form" onSubmit={handleSubmit}>
         <div className="field-group">

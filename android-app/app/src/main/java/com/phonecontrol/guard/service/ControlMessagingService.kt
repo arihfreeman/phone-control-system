@@ -11,8 +11,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Handles silent FCM data-only messages:
- * - SILENT_HEALTH_CHECK: Backend verifies the app is still installed; responds silently with a ping.
- * - RULES_UPDATED / GRANT_APPROVED: Syncs authoritative server time & rules immediately.
+ * - DEVICE_PAIRED: Marks paired immediately and triggers full app + group sync.
+ * - SILENT_HEALTH_CHECK: Responds silently with a fresh ping.
+ * - RULES_UPDATED / GRANT_APPROVED: Refreshes server time & rules right away.
  */
 class ControlMessagingService : FirebaseMessagingService() {
 
@@ -40,8 +41,12 @@ class ControlMessagingService : FirebaseMessagingService() {
         }
 
         when (type) {
+            "DEVICE_PAIRED" -> {
+                app.prefs.isPaired = true
+                app.prefs.pairingCode = null
+                ControlForegroundService.start(this, syncNow = true)
+            }
             "SILENT_HEALTH_CHECK" -> {
-                // Silent check-in without showing any notification to the user
                 val sync = FirebaseSyncManager(this, app.db.dao(), app.prefs, app.serverTime, scope)
                 scope.launch {
                     sync.sendHealthPing()

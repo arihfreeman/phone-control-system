@@ -232,7 +232,6 @@ select {
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
-  transition: opacity 0.15s ease;
 }
 
 .btn:disabled {
@@ -273,7 +272,6 @@ select {
   background: var(--toggle-off);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s ease;
   padding: 0;
 }
 
@@ -295,7 +293,6 @@ select {
   height: 20px;
   border-radius: 999px;
   background: var(--toggle-knob-off);
-  transition: transform 0.15s ease, background 0.15s ease;
 }
 
 .toggle[aria-checked='true'] .toggle-knob {
